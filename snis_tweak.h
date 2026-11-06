@@ -76,7 +76,8 @@ int tweak_variable(struct tweakable_var_descriptor *tweak, int count, char *cmd,
 /* Prints out a list of tweakable variables within the tweak array that match
  * the given regex (or all of them if regex is NULL) using the given printfn()
  * tweak: array of tweakable variable descripters to search
- * regex_pattern: regular expression to match entries in tweak[] (can be NULL).
+ * regex_pattern: case-insensitive basic regular expression to match entries in
+ *                tweak[] (can be NULL).
  * count: number of elements in tweak[].
  * printfn: pointer to a printf() style function to be used for the printing of
  *          output.

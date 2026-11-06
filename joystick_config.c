@@ -116,7 +116,7 @@ static int regex_match(char *regex_pattern, char *text)
 	regmatch_t match;
 	regex_t re;
 
-	rc = regcomp(&re, regex_pattern, 0);
+	rc = regcomp(&re, regex_pattern, 0 /* basic regular expression */ );
 	if (rc) {
 		fprintf(stderr, "Failed to compile regular expression '%s'\n", regex_pattern);
 		return 0;
