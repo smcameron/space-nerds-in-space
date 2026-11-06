@@ -182,7 +182,7 @@ int tweakable_var_get_value(struct tweakable_var_descriptor *tweak, int count,
 	return -1;
 }
 
-void tweakable_vars_list(struct tweakable_var_descriptor *tweak, char *regexp_pattern,
+void tweakable_vars_list(struct tweakable_var_descriptor *tweak, char *regex_pattern,
 				int count, void (*printfn)(const char *, ...))
 {
 	int i, rc;
@@ -190,16 +190,16 @@ void tweakable_vars_list(struct tweakable_var_descriptor *tweak, char *regexp_pa
 	regex_t re;
 	char *pattern = NULL; /* Assume there is no regexp pattern */
 
-	if (regexp_pattern) {
+	if (regex_pattern) {
 		/* Cut off any leading "VARS " and extract the regex pattern following it.*/
-		pattern = get_abbreviated_command_arg("VARS", regexp_pattern);
+		pattern = get_abbreviated_command_arg("VARS", regex_pattern);
 		if (!pattern) {
 			printfn("FAILED TO EXTRACT REGEXP PATTERN");
 			return;
 		}
 		rc = regcomp(&re, pattern, REG_NOSUB | REG_ICASE);
 		if (rc) {
-			printfn("FAILED TO COMPILE REGEXP '%s'", regexp_pattern);
+			printfn("FAILED TO COMPILE REGEXP '%s'", regex_pattern);
 			return;
 		}
 	}
