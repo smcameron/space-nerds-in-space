@@ -91,11 +91,13 @@ device:usb-©Microsoft_Corporation_Controller_[0-9A-F]\{7\}-joystick
    axis 4 pitch
    axis 0 yaw
  mode weapons
-   axis 3 weapons-yaw
-   axis 4 weapons-pitch
    axis 0 weapons-yaw
-   button 3 phaser
-   button 2 torpedo
+   invert axis 1 weapons-pitch
+   button 0 phaser  # A
+   button 2 torpedo # X
+   button 3 missile # Y
+   button 4 weapons-wavelength-down # Left bumper
+   button 5 weapons-wavelength-up   # Right bumper
  mode damcon
    axis 3 damcon-roll
    axis 4 damcon-pitch
