@@ -291,6 +291,18 @@ device:usb-Thustmaster_Joystick_-_HOTAS_Warthog-joystick
    axis 1 damcon-pitch
    axis 2 damcon-roll
 
+# Steam Controller (1st generation)
+device:usb-Valve_Software_Steam_Controller-if01-joystick
+ mode weapons
+   axis 0 weapons-yaw 0
+   invert axis 1 weapons-pitch 0
+   button 9 phaser  # Right trigger
+   button 2 phaser  # A
+   button 4 torpedo # X
+   button 5 missile # Y
+   button 15 weapons-wavelength-down # Left grip
+   button 16 weapons-wavelength-up   # Right grip
+
 # Logitech Dual Action
 device:usb-Logitech_Logitech_Dual_Action-joystick
  mode weapons
