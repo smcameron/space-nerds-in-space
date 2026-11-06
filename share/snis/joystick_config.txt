@@ -79,7 +79,7 @@
 #
 
 # Microsoft Xbox 360 controller
-device:usb-©Microsoft_Corporation_Controller_05EB4AD-joystick
+device:usb-©Microsoft_Corporation_Controller_[0-9A-F]\{7\}-joystick
  mode main
    axis 3 roll
    axis 4 pitch
