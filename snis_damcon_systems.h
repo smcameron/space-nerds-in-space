@@ -10,6 +10,7 @@
 #define DAMCON_SYSTEM_COUNT 10
 #define DAMCON_PARTS_PER_SYSTEM 3
 #define DAMCON_WAYPOINT_MAX_NEIGHBORS 10
+#define DAMCON_DEFAULT_WAYPOINT 50
 
 struct damcon_waypoint_data_entry {
 	int n, x, y;

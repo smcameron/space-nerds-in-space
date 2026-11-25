@@ -9165,7 +9165,7 @@ static float damcon_robot_movement_cost(__attribute__((unused)) void *context, v
 
 	dx = n1->x - n2->x;
 	dy = n1->y - n2->y;
-	return fabsf(dx) + fabsf(dy); /* Manhattan distance */
+	return hypotf(dx, dy);
 }
 
 static struct snis_damcon_entity *find_nearest_damcon_waypoint(struct damcon_data *d, float x, float y)
@@ -9365,7 +9365,7 @@ static struct snis_damcon_entity *find_robot_goal(struct damcon_data *d)
 	if (part)
 		waypoint = find_nearest_damcon_waypoint_to_obj(d, part);
 	else
-		waypoint = find_nth_waypoint(d, 17); /* default destination */
+		waypoint = find_nth_waypoint(d, DAMCON_DEFAULT_WAYPOINT); /* default destination */
 	if (waypoint && !part)
 		return waypoint;
 	if (waypoint && part) {
