@@ -1101,6 +1101,7 @@ static int damconscreenxdim = 600;
 static int damconscreenydim = 500;
 static int damconscreenx0 = 20;
 static int damconscreeny0 = 80;
+static int show_damcon_waypoints = 0; /* tweakable */
 
 static struct snis_entity go[MAXGAMEOBJS];
 #define go_index(snis_entity_ptr) ((snis_entity_ptr) - &go[0])
@@ -18134,6 +18135,45 @@ static void draw_damcon_object(struct snis_damcon_entity *o)
 	}
 }
 
+static void draw_damcon_waypoints(void)
+{
+	int i, j, count, x, y, x1, y1;
+	const struct damcon_waypoint_data_entry *waypoints, *e, *nb;
+	char label[16];
+
+	if (!show_damcon_waypoints || damconscreenx == NULL || damconscreeny == NULL)
+		return;
+
+	waypoints = damcon_waypoint_table(&count);
+
+	sng_set_foreground(DARKTURQUOISE);
+	for (i = 0; i < count; i++) {
+		e = &waypoints[i];
+		x1 = damconx_to_screenx(e->x);
+		y1 = damcony_to_screeny(e->y);
+		for (j = 0; j < DAMCON_WAYPOINT_MAX_NEIGHBORS && e->neighbor[j] >= 0; j++) {
+			nb = damcon_waypoint_lookup(e->neighbor[j]);
+			if (!nb)
+				continue;
+			snis_draw_line(x1, y1, damconx_to_screenx(nb->x),
+					damcony_to_screeny(nb->y));
+		}
+	}
+
+	sng_set_foreground(CYAN);
+	for (i = 0; i < count; i++) {
+		e = &waypoints[i];
+		x = damconx_to_screenx(e->x);
+		y = damcony_to_screeny(e->y);
+		if (x < damconscreenx0 - 20 || x > damconscreenx0 + damconscreenxdim + 20 ||
+			y < damconscreeny0 - 20 || y > damconscreeny0 + damconscreenydim + 20)
+			continue;
+		snis_draw_rectangle(0, x - 4, y - 4, 8, 8);
+		snprintf(label, sizeof(label), "%d", e->n);
+		sng_abs_xy_draw_string(label, NANO_FONT, x + 7, y + 3);
+	}
+}
+
 static void show_damcon(void)
 {
 	int i;
@@ -18147,6 +18187,7 @@ static void show_damcon(void)
 			damconscreeny0 + damconscreenydim);
 
 	/* draw all the stuff on the damcon screen */
+	draw_damcon_waypoints();
 	for (i = 0; i <= snis_object_pool_highest_object(damcon_pool); i++)
 		draw_damcon_object(&dco[i]);
 	draw_damcon_arena_borders();
@@ -21734,6 +21775,8 @@ static struct tweakable_var_descriptor client_tweak[] = {
 		&planetary_ring_dust_opacity, 'f', 0.0, 3.0, 1.0, 0, 0, 0, 0, },
 	{ "PLANETARY_RING_DUST_THICKNESS", "VERTICAL SCALE HEIGHT OF VOLUMETRIC PLANETARY RING DUST",
 		&planetary_ring_dust_thickness, 'f', 20.0, 400.0, 110.0, 0, 0, 0, 0, },
+	{ "SHOW_DAMCON_WAYPOINTS", "1 - DRAW DAMCON ROBOT A-STAR WAYPOINTS AND CONNECTIONS, 0 - DO NOT",
+		&show_damcon_waypoints, 'i', 0.0, 0.0, 0.0, 0, 1, 0, 0, },
 	{ NULL, NULL, NULL, '\0', 0.0, 0.0, 0.0, 0, 0, 0, 0 },
 };
 

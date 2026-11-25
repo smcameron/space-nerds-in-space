@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdint.h>
 #define DEFINE_SNIS_DAMCON_SYSTEMS_GLOBALS
 #include "snis_damcon_systems.h"
@@ -165,5 +166,130 @@ char *damcon_damage_name(uint8_t damage)
 float damcon_base_price(int system, int part)
 {
 	return damcon_part_price[system][part];
+}
+
+/******************************************************************************
+
+The waypoint_data below describes the following network of waypoints:
+
+    ------------------------------------------------------------------------
+    |                                                                      |
+    |           0 ---------------------- 1 ------------------ 2            |
+    |         /    \                  /  |  \              /     \         |
+    |       24     25             /      |      \        26        27      |
+    |                          40 ------ 3 ------ 41                       |
+    |                              \     |      /                          |
+    |                                  \ |   /                             |
+    |           4 ---------------------- 5 ------------------- 6           |
+    |         /   \                   /  |   \               /   \         |
+    |       28      29             /     |      \          30      31      |
+    |                          42 ------ 7 ------ 43                       |
+    |                              \     |       /                         |
+    |                                 \  |    /                            |
+    |           8 ---------------------- 9 ------------------- 10          |
+    |         /   \                  /   |  \                /   \         |
+    |       32     33              /     |    \            34     35       |
+    |                          44 ------ 11 ----- 45                       |
+    |                             \      |     /                           |
+    |                                \   |  /                              |
+    |           12---------------------- 13------------------- 14          |
+    |         /   \                  /   |  \                /   \         |
+    |       36     37             /      |     \           38     39       |
+    |                          46 ------ 15 ----- 47                       |
+    |                             \      |     /                           |
+    |                                \   |  /                              |
+    |           16---------------------- 17------------------- 18          |
+    |          /   \                  /  | \                  /   \        |
+    |        48     49                   |   \              50     51      |
+    |                              /     |     \                           |
+    |                            /       |       \                         |
+    |                          19-------20------- 21                       |
+    |                            \       |        /                        |
+    |                              \     |     /                           |
+    |                                 \  |  /                              |
+    |                                   22-------------------- 23          |
+    |                                                                      |
+    ------------------------------------------------------------------------
+*******************************************************************************/
+
+#define WAYPOINTBASE (-850 - 170 * 2)
+#define WAYPOINTY(n) (WAYPOINTBASE + (n) * 170)
+
+static const struct damcon_waypoint_data_entry damcon_waypoint_data[] = {
+	{  0, -256, WAYPOINTY(0), { 1, 24, 25, -1 }, },
+	{  1,    0, WAYPOINTY(0), { 0, 2, 3, 40, 41, -1 }, },
+	{  2,  256, WAYPOINTY(0), { 1, 26, 27, -1 }, },
+	{  3,    0, WAYPOINTY(1), { 1, 5, 40, 41, -1 }, },
+	{  4, -256, WAYPOINTY(2), { 5, 28, 29, -1 }, },
+	{  5,    0, WAYPOINTY(2), { 3, 4, 6, 7, 40, 41, 42, 43, -1 }, },
+	{  6,  256, WAYPOINTY(2), { 5, 30, 31, -1 }, },
+	{  7,    0, WAYPOINTY(3), { 5, 9, 42, 43, -1 }, },
+	{  8, -256, WAYPOINTY(4), { 9, 32, 33, -1 }, },
+	{  9,    0, WAYPOINTY(4), { 7, 8, 10, 11, 42, 43, 44, 45, -1 }, },
+	{ 10,  256, WAYPOINTY(4), { 9, 34, 35, -1 }, },
+	{ 11,    0, WAYPOINTY(5), { 9, 13, 44, 45, -1 }, },
+	{ 12, -256, WAYPOINTY(6), { 13, 36, 37, -1 }, },
+	{ 13,    0, WAYPOINTY(6), { 11, 12, 14, 15, 44, 45, 46, 47, -1 }, },
+	{ 14,  256, WAYPOINTY(6), { 13, 38, 39, -1 }, },
+	{ 15,    0, WAYPOINTY(7), { 13, 17, 46, 47, -1 }, },
+	{ 16, -256, WAYPOINTY(8), { 17, 48, 49, -1 }, },
+	{ 17,    0, WAYPOINTY(8), { 15, 16, 18, 19, 20, 21, 46, 47, -1 }, },
+	{ 18,  256, WAYPOINTY(8), { 17, 50, 51, -1 }, },
+	{ 19, -100, WAYPOINTY(9), { 17, 20, 22, -1 }, },
+	{ 20,    0, WAYPOINTY(9), { 17, 19, 21, 22, -1 }, },
+	{ 21,  100, WAYPOINTY(9), { 17, 20, 22, -1 }, },
+	{ 22,    0, WAYPOINTY(10), { 19, 20, 21, 23, -1 }, },
+	{ 23,  256, WAYPOINTY(10), { 22, -1 }, },
+	{ 24, -340, WAYPOINTY(0) + 50, { 0, -1 }, },
+	{ 25, -220, WAYPOINTY(0) + 50, { 0, -1 }, },
+	{ 26,  340, WAYPOINTY(0) + 50, { 2, -1 }, },
+	{ 27,  220, WAYPOINTY(0) + 50, { 2, -1 }, },
+	{ 28, -340, WAYPOINTY(2) + 50, { 4, -1 }, },
+	{ 29, -220, WAYPOINTY(2) + 50, { 4, -1 }, },
+	{ 30,  340, WAYPOINTY(2) + 50, { 6, -1 }, },
+	{ 31,  220, WAYPOINTY(2) + 50, { 6, -1 }, },
+	{ 32, -340, WAYPOINTY(4) + 50, { 8, -1 }, },
+	{ 33, -220, WAYPOINTY(4) + 50, { 8, -1 }, },
+	{ 34,  340, WAYPOINTY(4) + 50, { 10, -1 }, },
+	{ 35,  220, WAYPOINTY(4) + 50, { 10, -1 }, },
+	{ 36, -340, WAYPOINTY(6) + 50, { 12, -1 }, },
+	{ 37, -220, WAYPOINTY(6) + 50, { 12, -1 }, },
+	{ 38,  340, WAYPOINTY(6) + 50, { 14, -1 }, },
+	{ 39,  220, WAYPOINTY(6) + 50, { 14, -1 }, },
+	{ 40, -100, WAYPOINTY(1), { 1, 3, 5, -1 }, },
+	{ 41,  100, WAYPOINTY(1), { 1, 3, 5, -1 }, },
+	{ 42, -100, WAYPOINTY(3), { 5, 7, 9, -1 }, },
+	{ 43,  100, WAYPOINTY(3), { 5, 7, 9, -1 }, },
+	{ 44, -100, WAYPOINTY(5), { 11, 9, 13, -1 }, },
+	{ 45,  100, WAYPOINTY(5), { 11, 9, 13, -1 }, },
+	{ 46, -100, WAYPOINTY(7), { 15, 13, 17, -1 }, },
+	{ 47,  100, WAYPOINTY(7), { 15, 13, 17, -1 }, },
+	{ 48, -340, WAYPOINTY(8) + 50, { 16, -1 }, },
+	{ 49, -220, WAYPOINTY(8) + 50, { 16, -1 }, },
+	{ 50,  340, WAYPOINTY(8) + 50, { 18, -1 }, },
+	{ 51,  220, WAYPOINTY(8) + 50, { 18, -1 }, },
+};
+
+#undef WAYPOINTY
+#undef WAYPOINTBASE
+
+const struct damcon_waypoint_data_entry *damcon_waypoint_table(int *count)
+{
+	if (count)
+		*count = ARRAYSIZE(damcon_waypoint_data);
+	return damcon_waypoint_data;
+}
+
+const struct damcon_waypoint_data_entry *damcon_waypoint_lookup(int n)
+{
+	size_t i;
+
+	if (n >= 0 && (size_t) n < ARRAYSIZE(damcon_waypoint_data) &&
+		damcon_waypoint_data[n].n == n)
+		return &damcon_waypoint_data[n];
+	for (i = 0; i < ARRAYSIZE(damcon_waypoint_data); i++)
+		if (damcon_waypoint_data[i].n == n)
+			return &damcon_waypoint_data[i];
+	return NULL;
 }
 
