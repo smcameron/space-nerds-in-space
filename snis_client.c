@@ -10778,9 +10778,22 @@ static void show_common_screen(char *title)
 			sng_abs_xy_draw_string("LOW OXYGEN WARNING", SMALL_FONT, txx(25), txy(LINEHEIGHT));
 		}
 	} else {
+		const int hold_frames = 60 * (use_60_fps + 1);
+		const int fade_frames = 30 * (use_60_fps + 1);
+
 		sng_set_foreground(title_color);
-		if (station_label && frame_counter < 60 * (use_60_fps + 1))
-			sng_abs_xy_draw_string(title, SMALL_FONT, txx(25), txy(LINEHEIGHT));
+		if (station_label) {
+			if (frame_counter < hold_frames) {
+				sng_abs_xy_draw_string(title, SMALL_FONT, txx(25), txy(LINEHEIGHT));
+			} else if (frame_counter < hold_frames + fade_frames) {
+				float alpha = (float) (hold_frames + fade_frames - frame_counter) /
+						(float) fade_frames;
+
+				sng_set_foreground_alpha(title_color, alpha);
+				sng_abs_xy_draw_string(title, SMALL_FONT, txx(25), txy(LINEHEIGHT));
+				sng_set_foreground(title_color);
+			}
+		}
 	}
 
 	if (blue_rectangle) {
