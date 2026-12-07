@@ -1,0 +1,80 @@
+This document summarizes the steps to make a release of Space Nerds In Space.
+
+Release notes live in RELEASE_NOTES.md at the root of the repository.  At
+build time, make_metainfo_file parses RELEASE_NOTES.md and generates the
+AppStream <releases> metadata in
+share/metainfo/io.github.smcameron.space-nerds-in-space.metainfo.xml (which
+Flathub and Linux software centers use).  Because Flathub builds from the
+release tag, RELEASE_NOTES.md must be updated and committed BEFORE tagging.
+
+Art and audio assets (snis-assets) are maintained independently of code
+releases and do not need to be touched when making a release.
+
+Steps to make a release (replace X.Y.Z with the new version, PREV with the
+previous release tag):
+
+1.  Review changes since the previous release tag:
+
+	git log --oneline vPREV..HEAD
+
+2.  Add a new section at the top of RELEASE_NOTES.md (newest release first).
+
+    The heading must use the exact format:
+
+	## vX.Y.Z (YYYY-MM-DD)
+
+    make_metainfo_file understands this simple Markdown subset:
+    - Subheadings: ### Subheading (turned into <p>...</p>)
+    - Plain paragraphs (blank lines separate paragraphs)
+    - Bullet lists: * item or - item (indented continuation lines are joined)
+    - **bold** and `code` markers are stripped cleanly for AppStream XML
+
+    Avoid raw HTML, nested lists, or raw http:// / https:// URLs in the body
+    text (each release automatically gets a <url type="details"> link pointing
+    to the GitHub release page for tag vX.Y.Z).
+
+3.  Update SNIS_VERSION in snis_version.h from "PREV+" to "X.Y.Z".
+
+    Note: SNIS_VERSION is for display only (splash screen, --version, /about).
+    Client/server network compatibility is governed solely by
+    SNIS_PROTOCOL_VERSION in snis.h.
+
+4.  Build and test:
+
+	make
+	make test
+
+    Building regenerates
+    share/metainfo/io.github.smcameron.space-nerds-in-space.metainfo.xml;
+    glance at the top <release> entry to make sure it looks right.
+
+    Optional checks:
+
+	make mostly-clean && make USE_GLES=1 && make mostly-clean
+	appstreamcli validate --no-net \
+		share/metainfo/io.github.smcameron.space-nerds-in-space.metainfo.xml
+
+5.  Commit RELEASE_NOTES.md and snis_version.h (via stgit or git commit).
+
+6.  Create an annotated git tag:
+
+	git tag -a vX.Y.Z -m "Version X.Y.Z"
+
+7.  Bump SNIS_VERSION in snis_version.h to "X.Y.Z+" and commit.
+
+    This visibly distinguishes subsequent git builds from the tagged release
+    on the splash screen without affecting client/server protocol
+    compatibility.
+
+8.  Push commits and the release tag to GitHub:
+
+	git push origin master
+	git push origin vX.Y.Z
+
+9.  Create the GitHub release:
+
+    - Visit https://github.com/smcameron/space-nerds-in-space/releases/new
+    - Select tag vX.Y.Z
+    - Set the release title to: Space Nerds in Space vX.Y.Z
+    - Paste the new section from RELEASE_NOTES.md into the description
+    - Publish the release
