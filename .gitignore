@@ -17,6 +17,7 @@ web-asset-cache
 *.o
 .pc
 share/snis/models/starbase*.docking_ports.h
+share/metainfo/io.github.smcameron.space-nerds-in-space.metainfo.xml
 snis_client
 snis_client.6.gz
 snis_limited_client

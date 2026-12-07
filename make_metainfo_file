@@ -1,12 +1,172 @@
 #!/bin/sh
 
+if [ $# -ne 2 ] || [ ! -r "$1" ] || [ ! -r "$2" ]; then
+	echo "Usage: $0 TEMPLATE RELEASE_NOTES" >&2
+	exit 1
+fi
+
 TEMPLATE="$1"
+RELEASE_NOTES="$2"
 
-VERSION=$(awk '/define SNIS_VERSION/ { print $3 }' < snis_version.h) || exit 1
-TODAYS_DATE=$(date '+%F') || exit 1
+awk '
+function trim(s) {
+	sub(/^[[:space:]]+/, "", s)
+	sub(/[[:space:]]+$/, "", s)
+	return s
+}
 
-sed -e 's/SNIS_VERSION/'"$VERSION"'/' < "$TEMPLATE" |\
-	sed -e 's/TODAYS_DATE/'\""$TODAYS_DATE"\"'/' || exit 1
+function xml_escape(s) {
+	gsub(/\*\*/, "", s)
+	gsub(/`/, "", s)
+	gsub(/&/, "\\&amp;", s)
+	gsub(/</, "\\&lt;", s)
+	gsub(/>/, "\\&gt;", s)
+	return s
+}
 
-exit 0
+function emit(line) {
+	rel_lines[++nrel] = line
+}
 
+function open_desc() {
+	if (!in_desc) {
+		emit("      <description>")
+		in_desc = 1
+	}
+}
+
+function flush_para() {
+	if (in_para) {
+		open_desc()
+		emit("        <p>" xml_escape(para) "</p>")
+		in_para = 0
+		para = ""
+	}
+}
+
+function flush_item() {
+	if (in_item) {
+		emit("          <li>" xml_escape(item) "</li>")
+		in_item = 0
+		item = ""
+	}
+}
+
+function close_list() {
+	flush_item()
+	if (in_list) {
+		emit("        </ul>")
+		in_list = 0
+	}
+}
+
+function close_release() {
+	flush_para()
+	close_list()
+	if (in_desc) {
+		emit("      </description>")
+		in_desc = 0
+	}
+	if (in_release) {
+		emit("    </release>")
+		in_release = 0
+	}
+}
+
+NR == FNR {
+	sub(/\r$/, "")
+
+	if ($0 ~ /^## v[0-9]+\.[0-9]+(\.[0-9]+)* \([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)[[:space:]]*$/) {
+		close_release()
+		tag = $2
+		ver = tag
+		sub(/^v/, "", ver)
+		rdate = $3
+		gsub(/[()]/, "", rdate)
+		emit("    <release version=\"" ver "\" date=\"" rdate "\" type=\"stable\">")
+		emit("      <url type=\"details\">https://github.com/smcameron/space-nerds-in-space/releases/tag/" tag "</url>")
+		in_release = 1
+		release_count++
+		next
+	}
+
+	if (!in_release)
+		next
+
+	if ($0 ~ /^[[:space:]]*```/)
+		next
+
+	if ($0 ~ /^[[:space:]]*$/) {
+		flush_para()
+		close_list()
+		next
+	}
+
+	if ($0 ~ /^###+[[:space:]]+/) {
+		flush_para()
+		close_list()
+		heading = $0
+		sub(/^###+[[:space:]]+/, "", heading)
+		heading = trim(heading)
+		open_desc()
+		emit("        <p>" xml_escape(heading) "</p>")
+		next
+	}
+
+	if ($0 ~ /^[[:space:]]*[\*\-][[:space:]]+/) {
+		flush_para()
+		flush_item()
+		if (!in_list) {
+			open_desc()
+			emit("        <ul>")
+			in_list = 1
+		}
+		item = $0
+		sub(/^[[:space:]]*[\*\-][[:space:]]+/, "", item)
+		item = trim(item)
+		in_item = 1
+		next
+	}
+
+	if (in_item && $0 ~ /^[[:space:]]+/) {
+		item = item " " trim($0)
+		next
+	}
+
+	close_list()
+	txt = trim($0)
+	if (in_para)
+		para = para " " txt
+	else {
+		para = txt
+		in_para = 1
+	}
+	next
+}
+
+FNR == 1 && NR > 1 {
+	close_release()
+	if (release_count == 0) {
+		print "Error: no releases found in release notes" > "/dev/stderr"
+		exit_err = 1
+		exit 1
+	}
+}
+
+{
+	if ($0 ~ /^[[:space:]]*<!-- SNIS_RELEASES -->[[:space:]]*$/) {
+		for (i = 1; i <= nrel; i++)
+			print rel_lines[i]
+		found_marker = 1
+		next
+	}
+	print $0
+}
+
+END {
+	if (!exit_err && !found_marker) {
+		print "Error: SNIS_RELEASES marker not found in template" > "/dev/stderr"
+		exit 1
+	}
+}
+' "$RELEASE_NOTES" "$TEMPLATE"

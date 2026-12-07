@@ -280,6 +280,7 @@ METAINFOSRCDIR=./share/metainfo
 METAINFODIR=${DESTDIR}${PREFIX}/share/metainfo
 METAINFOFILE=${METAINFOSRCDIR}/io.github.smcameron.space-nerds-in-space.metainfo.xml
 METAINFOFILE_TEMPLATE=${METAINFOFILE}.template
+RELEASE_NOTES=RELEASE_NOTES.md
 
 DESKTOPDIR=${DESTDIR}${PREFIX}/share/applications
 DESKTOPSRCDIR=./share/applications
@@ -1453,10 +1454,8 @@ ${RUN_FUZZ_TARGETS}: put-cpu-in-hi-performance-mode
 put-cpu-in-hi-performance-mode:
 	(cd /sys/devices/system/cpu && echo performance | sudo tee cpu*/cpufreq/scaling_governor)
 
-${METAINFOFILE}:	${METAINFOFILE_TEMPLATE} snis_version.h FORCE
+${METAINFOFILE}:	${METAINFOFILE_TEMPLATE} ${RELEASE_NOTES} make_metainfo_file
 	@echo "  METAINFO"
-	@./make_metainfo_file ${METAINFOFILE_TEMPLATE} > ${METAINFOFILE}
-
-FORCE:
+	@./make_metainfo_file ${METAINFOFILE_TEMPLATE} ${RELEASE_NOTES} > ${METAINFOFILE}
 
 include Makefile.depend
