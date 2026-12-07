@@ -21,6 +21,7 @@ struct pull_down_menu_item {
 };
 
 #define PDM_TOOLTIP_DELAY (30) /* 1 second */
+#define PDM_FADE_FRAMES (30) /* 1 second at 30fps */
 
 struct pull_down_menu_column {
 	int title_width;
@@ -46,6 +47,7 @@ struct pull_down_menu {
 	int gravity;
 	pull_down_menu_tooltip_drawing_function tooltip_draw;
 	int visible_timer; /* in 30ths second */
+	int fade_timer; /* in 30ths second */
 };
 
 static int pull_down_menu_inside_title(struct pull_down_menu *m, int col,
@@ -90,6 +92,9 @@ static int pull_down_menu_inside_col(struct pull_down_menu *m, int col,
 static int pull_down_menu_inside_internal(struct pull_down_menu *m, int physical_x, int physical_y, int lock)
 {
 	int i, start, end, inc;
+
+	if (physical_x < 0 || physical_y < 0)
+		return 0;
 
 	if (lock)
 		pthread_mutex_lock(&m->mutex);
@@ -188,12 +193,15 @@ struct pull_down_menu *create_pull_down_menu(int font, int screen_width)
 	m->ncols = 0;
 	m->current_col = -1;
 	m->current_row = -1;
+	m->current_physical_x = -1;
+	m->current_physical_y = -1;
 	memset(m->col, 0, sizeof(m->col));
 	pthread_mutex_init(&m->mutex, NULL);
 	m->alpha = -1; /* no alpha */
 	m->gravity = 0;
 	m->tooltip_draw = NULL;
 	m->visible_timer = 1 * 30;
+	m->fade_timer = PDM_FADE_FRAMES;
 	m->color = LIMEGREEN;
 	m->highlight_color = GREEN;
 	m->disabled_color = DARKGREEN;
@@ -255,7 +263,15 @@ static void update_menu_widths(struct pull_down_menu *m)
 	}
 }
 
-static void draw_menu_col(struct pull_down_menu *m, int col, float y, int current_row, int font)
+static void set_menu_color(int color, float fade)
+{
+	if (fade < 1.0f)
+		sng_set_foreground_alpha(color, fade);
+	else
+		sng_set_foreground(color);
+}
+
+static void draw_menu_col(struct pull_down_menu *m, int col, float y, int current_row, int font, float fade)
 {
 	int i, limit, cb, cbw;
 	struct pull_down_menu_column *c = m->col[col];
@@ -282,9 +298,15 @@ static void draw_menu_col(struct pull_down_menu *m, int col, float y, int curren
 			width = c->width;
 			x = c->menu_x;
 		}
-		sng_set_foreground_alpha(BLACK, m->alpha);
+		if (fade < 1.0f) {
+			float bg_alpha = (m->alpha >= 0.0f) ? (m->alpha * fade) : fade;
+
+			sng_set_foreground_alpha(BLACK, bg_alpha);
+		} else {
+			sng_set_foreground_alpha(BLACK, m->alpha);
+		}
 		sng_current_draw_rectangle(1, x, y, width - 1, font_lineheight[font] + 6);
-		sng_set_foreground(m->color);
+		set_menu_color(m->color, fade);
 		sng_current_draw_line(x, y, x, y + font_lineheight[font] + 6);
 		sng_current_draw_line(x + width - 1, y, x + width - 1, y + font_lineheight[font] + 6);
 		if (i == 0 || i == limit - 1)
@@ -301,14 +323,14 @@ static void draw_menu_col(struct pull_down_menu *m, int col, float y, int curren
 		}
 		y = y + font_lineheight[font];
 		if (!r->disabled)
-			sng_set_foreground(m->color);
+			set_menu_color(m->color, fade);
 		else
-			sng_set_foreground(m->disabled_color);
+			set_menu_color(m->disabled_color, fade);
 		if ((i == current_row || i == 0) && col == m->current_col) {
 			if (!r->disabled)
-				sng_set_foreground(m->highlight_color);
+				set_menu_color(m->highlight_color, fade);
 			else
-				sng_set_foreground(m->disabled_color);
+				set_menu_color(m->disabled_color, fade);
 		}
 		sng_abs_xy_draw_string(r->name, font, x + 4 + cbw, y - 2);
 		if ((i == current_row || i == 0) && col == m->current_col)
@@ -339,19 +361,28 @@ static void pull_down_menu_draw_current_tooltip(struct pull_down_menu *m)
 
 void pull_down_menu_draw(struct pull_down_menu *m)
 {
-	int i, start, end, inc;
+	int i, start, end, inc, inside;
+	float fade = 1.0f;
 
 	pthread_mutex_lock(&m->mutex);
 	update_menu_widths(m);
 
-	if (m->visible_timer > 0)
+	inside = pull_down_menu_inside_internal(m, m->current_physical_x, m->current_physical_y, 0);
+	if (inside) {
+		m->visible_timer = 0;
+		m->fade_timer = 0;
+	} else if (m->visible_timer > 0) {
 		m->visible_timer--;
-
-	if (m->visible_timer == 0) {
-		if (!pull_down_menu_inside_internal(m, m->current_physical_x, m->current_physical_y, 0)) {
+	} else if (m->fade_timer > 0) {
+		m->fade_timer--;
+		if (m->fade_timer == 0) {
 			pthread_mutex_unlock(&m->mutex);
 			return;
 		}
+		fade = (float) m->fade_timer / (float) PDM_FADE_FRAMES;
+	} else {
+		pthread_mutex_unlock(&m->mutex);
+		return;
 	}
 
 	if (m->gravity) {
@@ -364,7 +395,9 @@ void pull_down_menu_draw(struct pull_down_menu *m)
 		inc = 1;
 	}
 	for (i = start; i != end; i += inc)
-		draw_menu_col(m, i, m->y, m->current_row, m->font);
+		draw_menu_col(m, i, m->y, m->current_row, m->font, fade);
+	if (fade < 1.0f)
+		sng_set_foreground(m->color);
 	pull_down_menu_draw_current_tooltip(m);
 	pthread_mutex_unlock(&m->mutex);
 }
@@ -676,7 +709,21 @@ void pull_down_menu_add_from_file(struct pull_down_menu *pdm, char *column, char
 
 void pull_down_menu_set_visible_timer(struct pull_down_menu *pdm, int seconds)
 {
-	pdm->visible_timer = 30 * seconds;
+	if (!pdm)
+		return;
+	pthread_mutex_lock(&pdm->mutex);
+	if (seconds > 0) {
+		pdm->visible_timer = 30 * seconds;
+		pdm->fade_timer = PDM_FADE_FRAMES;
+		pdm->current_physical_x = -1;
+		pdm->current_physical_y = -1;
+		pdm->current_col = -1;
+		pdm->current_row = -1;
+	} else {
+		pdm->visible_timer = 0;
+		pdm->fade_timer = 0;
+	}
+	pthread_mutex_unlock(&pdm->mutex);
 }
 
 static void pull_down_menu_item_set_enable_state(struct pull_down_menu *pdm, char *column, char *row, int enabled)
