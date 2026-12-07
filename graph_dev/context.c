@@ -252,11 +252,27 @@ void graph_dev_grab_framebuffer(unsigned char **buffer, int *width, int *height)
 }
 
 
+static GLubyte current_2d_alpha(void)
+{
+	float a;
+
+	if (!sgc.alpha_blend)
+		return 255;
+	a = fminf(1.0f, fmaxf(0.0f, sgc.alpha));
+	return (GLubyte) (255.0f * a);
+}
+
 void graph_dev_set_color(struct graph_dev_color *color, float a)
 {
+	/* Negative a (e.g. -1 from sng_set_foreground()) disables blending; >= 1.0f is opaque. */
+	int want_blend = (a >= 0.0f && a < 1.0f);
+
+	if (want_blend != sgc.alpha_blend)
+		draw_vertex_buffer_2d();
+
 	sgc.hue = color;
 
-	if (a >= 0) {
+	if (want_blend) {
 		sgc.alpha_blend = 1;
 		sgc.alpha = a;
 	} else {
@@ -302,18 +318,20 @@ void graph_dev_draw_point(float x, float y)
 	PROFILE_ZONE_START("graph_dev_draw_point");
 	make_room_in_vertex_buffer_2d(1);
 
-	add_vertex_2d(x, y, sgc.hue, 255, GL_POINTS);
+	add_vertex_2d(x, y, sgc.hue, current_2d_alpha(), GL_POINTS);
 	PROFILE_ZONE_END();
 }
 
 
 void graph_dev_draw_line(float x1, float y1, float x2, float y2)
 {
+	GLubyte alpha = current_2d_alpha();
+
 	PROFILE_ZONE_START("graph_dev_draw_line");
 	make_room_in_vertex_buffer_2d(2);
 
-	add_vertex_2d(x1, y1, sgc.hue, 255, GL_LINES);
-	add_vertex_2d(x2, y2, sgc.hue, 255, GL_LINES);
+	add_vertex_2d(x1, y1, sgc.hue, alpha, GL_LINES);
+	add_vertex_2d(x2, y2, sgc.hue, alpha, GL_LINES);
 	PROFILE_ZONE_END();
 }
 
@@ -332,16 +350,7 @@ void graph_dev_draw_arc(int filled, float x, float y, float width, float height,
 	int segments = (int)((angle2 - angle1) / max_angle_delta) + 1;
 	float delta = (angle2 - angle1) / segments;
 
-	GLubyte alpha = 255;
-
-	if (sgc.alpha_blend) {
-		/* must empty the vertex buffer to draw this primitive with blending */
-		draw_vertex_buffer_2d();
-
-		glEnable(GL_BLEND);
-		BLEND_FUNC(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-		alpha = 255 * sgc.alpha;
-	}
+	GLubyte alpha = current_2d_alpha();
 
 	if (filled)
 		make_room_in_vertex_buffer_2d(segments * 3);
@@ -365,13 +374,6 @@ void graph_dev_draw_arc(int filled, float x, float y, float width, float height,
 		}
 		x1 = x2;
 		y1 = y2;
-	}
-
-	if (sgc.alpha_blend) {
-		/* must draw the vertex buffer to complete the blending */
-		draw_vertex_buffer_2d();
-
-		glDisable(GL_BLEND);
 	}
 
 	PROFILE_ZONE_END();
@@ -471,20 +473,12 @@ void graph_dev_draw_rectangle(int filled, float x, float y, float width, float h
 	PROFILE_ZONE_START("graph_dev_draw_rectangle");
 
 	int x2, y2;
-	GLubyte alpha = 255;
+	GLubyte alpha = current_2d_alpha();
 
 	x2 = x + width;
 	y2 = y + height;
 
 	glDisable(GL_DEPTH_TEST);
-	if (sgc.alpha_blend) {
-		/* must empty the vertex buffer to draw this primitive with blending */
-		draw_vertex_buffer_2d();
-
-		glEnable(GL_BLEND);
-		BLEND_FUNC(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-		alpha = 255 * sgc.alpha;
-	}
 
 	if (filled) {
 		/* filled rectangle with two triangles
@@ -519,11 +513,5 @@ void graph_dev_draw_rectangle(int filled, float x, float y, float width, float h
 		add_vertex_2d(x, y, sgc.hue, alpha, -1 /* primitive end */);
 	}
 
-	if (sgc.alpha_blend) {
-		/* must draw the vertex buffer to complete the blending */
-		draw_vertex_buffer_2d();
-
-		glDisable(GL_BLEND);
-	}
 	PROFILE_ZONE_END();
 }

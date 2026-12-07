@@ -649,6 +649,11 @@ void draw_vertex_buffer_2d(void)
 		GLint start = 0;
 		GLbyte mode = sgc.vertex_type_2d[0];
 
+		if (sgc.alpha_blend) {
+			glEnable(GL_BLEND);
+			BLEND_FUNC(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		}
+
 		for (i = 0; i < sgc.nvertex_2d; i++) {
 			if (mode != sgc.vertex_type_2d[i]) {
 				GLsizei count;
@@ -680,6 +685,9 @@ void draw_vertex_buffer_2d(void)
 			glDrawArrays(mode, start, count);
 			/* printf("glDrawArrays 2 mode=%d start=%d count=%d\n", mode, start, i - start); */
 		}
+
+		if (sgc.alpha_blend)
+			glDisable(GL_BLEND);
 
 		sgc.nvertex_2d = 0;
 
