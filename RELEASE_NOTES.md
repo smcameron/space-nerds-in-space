@@ -2,6 +2,45 @@
 
 Note: `make_metainfo_file` parses this file into AppStream metadata.
 
+## v1.1.2 (2026-12-07)
+
+### Gameplay & Bridge Systems
+
+* **Transporter System & Cargo Pickup:** Added a dedicated Transporter subscreen (accessible from Engineering and Damage Control) with waveform frequency and phase alignment controls synchronized across bridge clients. Replaced Communications with Transporter in the Engineering power, coolant, and damage model and DAMCON systems (Comms transmission strength now depends only on antenna aim and occlusion). Cargo containers now require beaming aboard with the transporter (within 2,500 units) instead of flying into them. Added transporter tags to passengers and cargo containers, visible on Science and exposed to Lua scripts.
+* **Planetary Cities:** Added cities on habitable planets, rendered on planet surfaces on both desktop OpenGL and OpenGL ES, and shown across Main View, Navigation, Science (selectable in both 3D view and details screen), Weapons, and Demon screens. Planet rotation is now simulated authoritatively on the server.
+* **New Mission — Beer Run:** Added `BEERRUN.LUA`, a Smokey and the Bandit-inspired sublight impulse beer run mission featuring transporter cargo pickup, Galactic Beer Patrol pursuit, obstacle routing, and background traffic. Also refined `OPERATION MONKEYWRENCH`.
+* **NPC Flight Model, Mining, Docking & Turrets:** Overhauled small-scale NPC ship motion so ships turn smoothly with bounded yaw/pitch rates and bank into turns, with improved planet collision avoidance while attacking. Added autonomous asteroid-mining AI for NPC miner ships and starbase docking AI for NPC ships (leaving docking port 0 and at least one port free for players, and yielding to player ships). Added configurable ship hardpoints in `ship_types.txt` and working turrets on NPC ships (including roughly one-third of NPC Wombats), with Lua API support and improved turret aiming across azimuth limits.
+* **Gameplay & Station Polish:** Space monsters now prefer ejected warp cores over ships. Added a `RAD FLUX` readout to the Science screen, alerted Crypto users when new Comms messages arrive, refined the DAMCON robot waypoint graph using Euclidean A-star costs (with a `SHOW_DAMCON_WAYPOINTS` tweakable), made docking skill requirements optional per starbase type, fixed engineering preset keys triggering outside the engineering subscreen, and added a button and About-text link to view release notes.
+
+### Graphics & Rendering Enhancements
+
+* **Ship Destruction & Mesh Fracturing:** Destroyed ships now break apart into burning, smoking, spark-emitting hull fragments, flying shrapnel, and a half-resolution composited fireball synchronized across all bridge screens, leaving the fractured hull core behind as the derelict. Fractures are generated asynchronously on a worker thread with a memory cap and work on both desktop OpenGL and OpenGL ES. Thanks to ChalkWalk.
+* **3D Planetary Rings & Volumetric Dust:** Planetary rings now smoothly resolve up close into deterministic 3D colliding asteroids matching ring bands and gaps (with server-side collision detection for ships, torpedoes, and lasers, plus non-selectable Science blips) alongside a ray-integrated volumetric ring dust slab with vertical falloff and planet umbra shading.
+* **Procedural Exhaust Plumes:** Replaced ship exhaust rendering with a procedural afterburner plume shader featuring shock diamonds, dynamic flame flicker, and smooth axial transparency on both desktop OpenGL and OpenGL ES.
+* **Warp Gate Gravitational Lensing:** Added gravitational lensing effects to warp gates.
+* **Automatic Low-Poly Mesh LODs:** Implemented Quadric Error Metrics mesh simplification (`mesh_simplify()`) preserving UV coordinates and seams to automatically generate low-poly LOD meshes for asteroids, ships, starbases, and exhaust cones, with per-ship and per-starbase decimation settings.
+* **Performance & OpenGL / GLES Fixes:** Disabled shadow mapping on screens that do not need it, rendered derelicts on the 3D Navigation screen, improved OpenGL ES 2.0/3.0 sRGB texture support, fixed GLSL ES 1.00 compliance across `shader-es/` (including graceful SMAA fallback), shared common code between desktop OpenGL and GLES backends, and fixed texture-ID bounds checks, blend-state caching, and `u_PsfFalloff` uniform binding.
+
+### Experimental Web Client
+
+* **Browser Build & Web Gateway:** Added an experimental Emscripten/WebAssembly browser build (`make WEB=1 web`) and a C-based `snis_web_gateway` program (with man page) to serve the web client and relay WebSocket connections to `snis_server` and the lobby. Thanks to ChalkWalk.
+* **Browser Audio, Voice, Input & Assets:** Added an SDL audio backend to `wwviaudio` supporting browser voice chat (Opus), browser speech synthesis, SDL gamepad input, proper aspect-ratio rendering, and on-demand solarsystem asset fetching. Thanks to ChalkWalk.
+
+### Hardware Integration & Server Administration
+
+* **WLED Lighting Integration:** Added support for WLED network-controlled LED strips (inspired by Ron Nash at HackRVA), configurable in Network Setup, including white flash triggers when the player ship takes hits.
+* **Multi-Server Console (`snis-console`):** Added an ncurses-based `snis-console` utility (with man page and design documentation) for monitoring and sending Demon console commands to multiple `snis_server` instances and `snis_multiverse` simultaneously over Unix domain datagram sockets.
+* **Multiverse & Networking Reliability:** Added `snis-console` inspection and `SIGUSR1` debug toggling to `snis_multiverse`, configurable session resume limits (avoiding stale 2-day-old server locks and unnecessary saves), increased entity interpolation history from 4 to 8 slots with timestamp re-sync after solarsystem loads, fixed create/join ship conflicts and lost live clients on failed joins, and fixed passenger destination marshalling bugs.
+
+### Tools, Testing, Build & Documentation
+
+* **`mesh_viewer` & Test Scripts:** Added `--exhaust` plume preview mode, interactive decimation level toggling, vertex/triangle counts, and `-M` / `--multi` distance-scaled comparison mode to `mesh_viewer`. Added Lua test scripts for ship deaths, turrets, transporter, and starbase model review.
+* **Build, CI & Fixes:** Enabled automatic `ccache` detection, added GitHub Actions CI building native, GLES, and web targets, consolidated Makefile rules and expanded `make test`, migrated `snis_update_assets` from deprecated OpenSSL MD5 calls to the EVP API, added `RELEASE_NOTES.md` with AppStream metainfo generation (`make_metainfo_file`) and `doc/how-to-make-a-release.txt`, and fixed numerous compiler warnings and edge-case bugs (including `solarsystem_config` NaN/Inf rejection, AI stack underflow guards, `snis_server` mutex double-unlock, and `stl-parser` file-size limits).
+
+### Build Notes
+
+This release adds and updates several shaders (cities, exhaust plumes, ship destruction, planetary ring dust, and OpenGL ES shaders). If you are building from source, make sure to refresh the shaders and assets in `~/.local/share/space-nerds-in-space` from your checkout (`bin/snis_update_assets --force --destdir ~/.local/share/space-nerds-in-space --srcdir ./share/snis`) or via the client's UPDATE ASSETS button.
+
 ## v1.1.1 (2026-08-09)
 
 ### Graphics & Rendering Enhancements
