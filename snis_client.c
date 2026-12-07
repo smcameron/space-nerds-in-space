@@ -13024,6 +13024,464 @@ static void draw_sciplane_planet_ring_meteoroids(struct entity_context *cx,
 	}
 }
 
+static void sciplane_map_point(const union vec3 *ship_pos,
+			const union vec3 *world_pt, float tween,
+			union vec3 *display_pos, double *dist_out,
+			double *heading_out, double *mark_out)
+{
+	union vec3 dir;
+	double d, heading, mark;
+
+	vec3_sub(&dir, world_pt, ship_pos);
+	vec3_to_heading_mark(&dir, &d, &heading, &mark);
+	heading_mark_to_vec3(d, heading, mark * tween, display_pos);
+	vec3_add_self(display_pos, ship_pos);
+	if (dist_out)
+		*dist_out = d;
+	if (heading_out)
+		*heading_out = heading;
+	if (mark_out)
+		*mark_out = mark;
+}
+
+static void sciplane_draw_mapped_segment(struct entity_context *cx,
+					const union vec3 *ship_pos,
+					double d0, double h0, double m0,
+					double d1, double h1, double m1,
+					float tween, int dotted)
+{
+	double dh = h1 - h0;
+	double dm = m1 - m0;
+	double dd = d1 - d0;
+	double m_mid = 0.5 * (m0 + m1) * tween;
+	double eff_dh;
+	int steps, i;
+	union vec3 p_prev = { { 0 } };
+
+	while (dh > M_PI)
+		dh -= 2.0 * M_PI;
+	while (dh < -M_PI)
+		dh += 2.0 * M_PI;
+
+	eff_dh = fabs(dh) * cos(m_mid);
+	steps = (int) ceil(eff_dh / (6.0 * M_PI / 180.0));
+	if (steps < 1)
+		steps = 1;
+	else if (steps > 32)
+		steps = 32;
+
+	for (i = 0; i <= steps; i++) {
+		double t = (double) i / (double) steps;
+		union vec3 p_curr;
+
+		heading_mark_to_vec3(d0 + dd * t, h0 + dh * t,
+				(m0 + dm * t) * tween, &p_curr);
+		vec3_add_self(&p_curr, ship_pos);
+		if (i > 0) {
+			if (dotted)
+				snis_draw_3d_dotted_line(cx,
+					p_prev.v.x, p_prev.v.y, p_prev.v.z,
+					p_curr.v.x, p_curr.v.y, p_curr.v.z);
+			else
+				snis_draw_3d_line(cx,
+					p_prev.v.x, p_prev.v.y, p_prev.v.z,
+					p_curr.v.x, p_curr.v.y, p_curr.v.z);
+		}
+		p_prev = p_curr;
+	}
+}
+
+static void sciplane_planet_basis(const union vec3 *ship_pos,
+				const union vec3 *planet_pos, double dist,
+				union vec3 *a_hat, union vec3 *u_hat,
+				union vec3 *v_hat, double *h_unit_out)
+{
+	double h_unit;
+
+	vec3_sub(a_hat, planet_pos, ship_pos);
+	vec3_mul_self(a_hat, 1.0f / (float) dist);
+	h_unit = hypot(a_hat->v.x, a_hat->v.z);
+	if (h_unit > 1e-4) {
+		u_hat->v.x = (float) (-a_hat->v.z / h_unit);
+		u_hat->v.y = 0.0f;
+		u_hat->v.z = (float) (a_hat->v.x / h_unit);
+		v_hat->v.x = (float) (a_hat->v.y * a_hat->v.x / h_unit);
+		v_hat->v.y = (float) (-h_unit);
+		v_hat->v.z = (float) (a_hat->v.y * a_hat->v.z / h_unit);
+	} else {
+		u_hat->v.x = 1.0f;
+		u_hat->v.y = 0.0f;
+		u_hat->v.z = 0.0f;
+		v_hat->v.x = 0.0f;
+		v_hat->v.y = 0.0f;
+		v_hat->v.z = a_hat->v.y > 0.0f ? -1.0f : 1.0f;
+	}
+	*h_unit_out = h_unit;
+}
+
+static void sciplane_planet_surface_point(const union vec3 *planet_pos,
+					double radius,
+					const union vec3 *a_hat,
+					const union vec3 *u_hat,
+					const union vec3 *v_hat,
+					double alpha, double beta,
+					union vec3 *pt)
+{
+	double ca = cos(alpha);
+	double sa = sin(alpha);
+	double cb = cos(beta);
+	double sb = sin(beta);
+	double vx = -ca * a_hat->v.x + sa * (cb * u_hat->v.x + sb * v_hat->v.x);
+	double vy = -ca * a_hat->v.y + sa * (cb * u_hat->v.y + sb * v_hat->v.y);
+	double vz = -ca * a_hat->v.z + sa * (cb * u_hat->v.z + sb * v_hat->v.z);
+
+	pt->v.x = (float) (planet_pos->v.x + radius * vx);
+	pt->v.y = (float) (planet_pos->v.y + radius * vy);
+	pt->v.z = (float) (planet_pos->v.z + radius * vz);
+}
+
+static void draw_sciplane_planet_contour(struct entity_context *cx,
+					const union vec3 *ship_pos,
+					const union vec3 *planet_pos,
+					double radius,
+					const union vec3 *a_hat,
+					const union vec3 *u_hat,
+					const union vec3 *v_hat,
+					double alpha, float tween, int dotted)
+{
+	const int nseg = 48;
+	int j;
+	double d_prev = 0.0, h_prev = 0.0, m_prev = 0.0;
+
+	for (j = 0; j <= nseg; j++) {
+		double beta = (j == nseg) ? 0.0 : (j * 2.0 * M_PI / nseg);
+		union vec3 pt, disp;
+		double d_curr, h_curr, m_curr;
+
+		sciplane_planet_surface_point(planet_pos, radius,
+						a_hat, u_hat, v_hat,
+						alpha, beta, &pt);
+		sciplane_map_point(ship_pos, &pt, tween, &disp,
+				&d_curr, &h_curr, &m_curr);
+		if (j > 0)
+			sciplane_draw_mapped_segment(cx, ship_pos,
+						d_prev, h_prev, m_prev,
+						d_curr, h_curr, m_curr,
+						tween, dotted);
+		d_prev = d_curr;
+		h_prev = h_curr;
+		m_prev = m_curr;
+	}
+}
+
+static void draw_sciplane_planet_silhouette(struct entity_context *cx,
+					const union vec3 *ship_pos,
+					const union vec3 *planet_pos,
+					double dist, double radius,
+					const union vec3 *a_hat,
+					const union vec3 *u_hat,
+					const union vec3 *v_hat,
+					double h_unit, double alpha_limb,
+					double alpha_clip, float tween,
+					int base_color, int known)
+{
+	const int sil_steps = 32;
+	int i, has_prev = 0;
+	double dl_prev = 0.0, hl_prev = 0.0, ml_prev = 0.0;
+	double dr_prev = 0.0, hr_prev = 0.0, mr_prev = 0.0;
+
+	for (i = 0; i <= sil_steps; i++) {
+		double alpha = alpha_clip * ((double) i / sil_steps);
+		double cos_a = cos(alpha);
+		double sin_a = sin(alpha);
+		double s;
+
+		if (alpha < 1e-6 || M_PI - alpha < 1e-6) {
+			s = 0.0;
+		} else if (h_unit > 1e-4 &&
+			(dist - radius * cos_a) * h_unit > 1e-6) {
+			s = -(radius * sin_a * a_hat->v.y) /
+				((dist - radius * cos_a) * h_unit);
+		} else {
+			s = 2.0;
+		}
+
+		if (fabs(s) >= 1.0) {
+			has_prev = 0;
+			continue;
+		}
+
+		double beta_l = asin(s);
+		double beta_r = M_PI - beta_l;
+		union vec3 ptl, ptr, displ, dispr;
+		double dl_curr, hl_curr, ml_curr;
+		double dr_curr, hr_curr, mr_curr;
+
+		sciplane_planet_surface_point(planet_pos, radius,
+						a_hat, u_hat, v_hat,
+						alpha, beta_l, &ptl);
+		sciplane_map_point(ship_pos, &ptl, tween, &displ,
+				&dl_curr, &hl_curr, &ml_curr);
+		sciplane_planet_surface_point(planet_pos, radius,
+						a_hat, u_hat, v_hat,
+						alpha, beta_r, &ptr);
+		sciplane_map_point(ship_pos, &ptr, tween, &dispr,
+				&dr_curr, &hr_curr, &mr_curr);
+
+		if (has_prev) {
+			if (alpha <= alpha_limb) {
+				float a = (known ? 0.90f : 0.45f) *
+					(1.0f - tween);
+				sng_set_foreground_alpha(base_color, a);
+				sciplane_draw_mapped_segment(cx, ship_pos,
+						dl_prev, hl_prev, ml_prev,
+						dl_curr, hl_curr, ml_curr,
+						tween, !known);
+				sciplane_draw_mapped_segment(cx, ship_pos,
+						dr_prev, hr_prev, mr_prev,
+						dr_curr, hr_curr, mr_curr,
+						tween, !known);
+			} else if (known) {
+				sng_set_foreground_alpha(base_color,
+							0.35f * (1.0f - tween));
+				sciplane_draw_mapped_segment(cx, ship_pos,
+						dl_prev, hl_prev, ml_prev,
+						dl_curr, hl_curr, ml_curr,
+						tween, 1);
+				sciplane_draw_mapped_segment(cx, ship_pos,
+						dr_prev, hr_prev, mr_prev,
+						dr_curr, hr_curr, mr_curr,
+						tween, 1);
+			}
+		}
+
+		dl_prev = dl_curr;
+		hl_prev = hl_curr;
+		ml_prev = ml_curr;
+		dr_prev = dr_curr;
+		hr_prev = hr_curr;
+		mr_prev = mr_curr;
+		has_prev = 1;
+	}
+}
+
+static void draw_sciplane_planet_meridians(struct entity_context *cx,
+					const union vec3 *ship_pos,
+					const union vec3 *planet_pos,
+					double radius,
+					const union vec3 *a_hat,
+					const union vec3 *u_hat,
+					const union vec3 *v_hat,
+					double alpha_clip, float tween,
+					int base_color)
+{
+	const int n_meridians = 8;
+	const int n_alpha = 24;
+	int m, j;
+
+	sng_set_foreground_alpha(base_color, 0.45f * tween);
+	for (m = 0; m < n_meridians; m++) {
+		double beta = m * 2.0 * M_PI / n_meridians;
+		double d_prev = 0.0, h_prev = 0.0, m_prev = 0.0;
+
+		for (j = 0; j <= n_alpha; j++) {
+			double alpha = alpha_clip * ((double) j / n_alpha);
+			union vec3 pt, disp;
+			double d_curr, h_curr, m_curr;
+
+			sciplane_planet_surface_point(planet_pos, radius,
+							a_hat, u_hat, v_hat,
+							alpha, beta, &pt);
+			sciplane_map_point(ship_pos, &pt, tween, &disp,
+					&d_curr, &h_curr, &m_curr);
+			if (j > 0)
+				sciplane_draw_mapped_segment(cx, ship_pos,
+						d_prev, h_prev, m_prev,
+						d_curr, h_curr, m_curr,
+						tween, 0);
+			d_prev = d_curr;
+			h_prev = h_curr;
+			m_prev = m_curr;
+		}
+	}
+}
+
+static int draw_sciplane_planet(struct entity_context *cx,
+				struct snis_entity *p,
+				const union vec3 *ship_pos, double dist,
+				double range, float tween, int selected,
+				float *pick_sx, float *pick_sy)
+{
+	union vec3 planet_pos = { { p->x, p->y, p->z } };
+	double r = (double) p->tsd.planet.radius;
+	int known = (p->sdata.science_data_known != 0);
+	int base_color = known ? UI_COLOR(sci_ball_planet) :
+				UI_COLOR(sci_ball_default_blip);
+	union vec3 a_hat, u_hat, v_hat, near_pt, near_display;
+	double h_unit, rho_near, rho_limb, rho_far, alpha_limb;
+	double rho_clip, cos_a_clip, alpha_clip;
+	float nsx = -10000.0f, nsy = -10000.0f;
+	int near_ok;
+	char buffer[50];
+
+	if (r <= 0.0 || dist <= r + 1.0) {
+		sciplane_map_point(ship_pos, &planet_pos, tween, &near_display,
+				NULL, NULL, NULL);
+		near_ok = !transform_point(cx, near_display.v.x,
+					near_display.v.y, near_display.v.z,
+					&nsx, &nsy);
+		if (near_ok) {
+			sng_set_foreground(base_color);
+			snis_draw_line(nsx - 4, nsy, nsx + 4, nsy);
+			snis_draw_line(nsx, nsy - 4, nsx, nsy + 4);
+			if (selected)
+				sng_draw_circle(0, nsx, nsy, 10 + timer % 4);
+			if (known) {
+				snprintf(buffer, sizeof(buffer), "P %s\n",
+					p->sdata.name);
+				sng_abs_xy_draw_string(buffer, PICO_FONT,
+						nsx + 8, nsy - 8);
+			}
+			*pick_sx = nsx;
+			*pick_sy = nsy;
+		} else {
+			*pick_sx = -10000.0f;
+			*pick_sy = -10000.0f;
+		}
+		sng_set_foreground(UI_COLOR(sci_plane_default));
+		return near_ok;
+	}
+
+	sciplane_planet_basis(ship_pos, &planet_pos, dist,
+			&a_hat, &u_hat, &v_hat, &h_unit);
+
+	near_pt.v.x = (float) (planet_pos.v.x - r * a_hat.v.x);
+	near_pt.v.y = (float) (planet_pos.v.y - r * a_hat.v.y);
+	near_pt.v.z = (float) (planet_pos.v.z - r * a_hat.v.z);
+	sciplane_map_point(ship_pos, &near_pt, tween, &near_display,
+			NULL, NULL, NULL);
+	near_ok = !transform_point(cx, near_display.v.x, near_display.v.y,
+				near_display.v.z, &nsx, &nsy);
+	if (near_ok) {
+		*pick_sx = nsx;
+		*pick_sy = nsy;
+	} else {
+		*pick_sx = -10000.0f;
+		*pick_sy = -10000.0f;
+	}
+
+	rho_near = dist - r;
+	rho_limb = sqrt(dist * dist - r * r);
+	rho_far = dist + r;
+	alpha_limb = acos(fmin(1.0, fmax(-1.0, r / dist)));
+	if (selected || tween > 0.01f)
+		rho_clip = fmin(rho_far, range) * (1.0 - tween) +
+			rho_far * tween;
+	else
+		rho_clip = fmin(rho_far, range);
+
+	if (rho_clip <= rho_near) {
+		sng_set_foreground(UI_COLOR(sci_plane_default));
+		return 0;
+	}
+
+	cos_a_clip = (dist * dist + r * r - rho_clip * rho_clip) /
+		(2.0 * dist * r);
+	cos_a_clip = fmin(1.0, fmax(-1.0, cos_a_clip));
+	alpha_clip = acos(cos_a_clip);
+
+	if (r / range < 0.015 && tween < 0.05f) {
+		if (near_ok) {
+			sng_set_foreground_alpha(base_color,
+						known ? 0.85f : 0.45f);
+			sng_draw_circle(0, nsx, nsy, 6);
+		}
+	} else {
+		const int n_near = 5;
+		int k;
+
+		for (k = 1; k <= n_near; k++) {
+			double rho_k = rho_near + (rho_limb - rho_near) *
+				((double) k / n_near);
+			double cos_a, alpha_k;
+
+			if (rho_k > rho_clip)
+				break;
+			cos_a = (dist * dist + r * r - rho_k * rho_k) /
+				(2.0 * dist * r);
+			cos_a = fmin(1.0, fmax(-1.0, cos_a));
+			alpha_k = acos(cos_a);
+			if (known) {
+				float alpha = (k == n_near) ? 0.80f :
+					(0.75f - 0.30f * ((float) k / n_near));
+				sng_set_foreground_alpha(base_color, alpha);
+				draw_sciplane_planet_contour(cx, ship_pos,
+						&planet_pos, r,
+						&a_hat, &u_hat, &v_hat,
+						alpha_k, tween, 0);
+			} else {
+				sng_set_foreground_alpha(base_color, 0.40f);
+				draw_sciplane_planet_contour(cx, ship_pos,
+						&planet_pos, r,
+						&a_hat, &u_hat, &v_hat,
+						alpha_k, tween, 1);
+			}
+		}
+
+		if (rho_clip < rho_limb - 1.0) {
+			sng_set_foreground_alpha(base_color,
+						known ? 0.70f : 0.35f);
+			draw_sciplane_planet_contour(cx, ship_pos, &planet_pos,
+						r, &a_hat, &u_hat, &v_hat,
+						alpha_clip, tween, !known);
+		}
+
+		if (tween < 0.99f)
+			draw_sciplane_planet_silhouette(cx, ship_pos,
+					&planet_pos, dist, r,
+					&a_hat, &u_hat, &v_hat, h_unit,
+					alpha_limb, alpha_clip, tween,
+					base_color, known);
+
+		if (known && tween > 0.01f) {
+			const int n_far = 4;
+
+			sng_set_foreground_alpha(base_color, 0.40f * tween);
+			for (k = 1; k <= n_far; k++) {
+				double alpha_k = alpha_limb +
+					(M_PI - alpha_limb) *
+					((double) k / (n_far + 1));
+				if (alpha_k > alpha_clip)
+					break;
+				draw_sciplane_planet_contour(cx, ship_pos,
+						&planet_pos, r,
+						&a_hat, &u_hat, &v_hat,
+						alpha_k, tween, 0);
+			}
+			draw_sciplane_planet_meridians(cx, ship_pos,
+					&planet_pos, r, &a_hat, &u_hat, &v_hat,
+					alpha_clip, tween, base_color);
+		}
+	}
+
+	if (near_ok) {
+		sng_set_foreground(base_color);
+		snis_draw_line(nsx - 4, nsy, nsx + 4, nsy);
+		snis_draw_line(nsx, nsy - 4, nsx, nsy + 4);
+		if (selected)
+			sng_draw_circle(0, nsx, nsy, 10 + timer % 4);
+		if (known) {
+			snprintf(buffer, sizeof(buffer), "P %s\n",
+				p->sdata.name);
+			sng_abs_xy_draw_string(buffer, PICO_FONT,
+					nsx + 8, nsy - 8);
+		}
+	}
+
+	sng_set_foreground(UI_COLOR(sci_plane_default));
+	return near_ok;
+}
+
 static void draw_sciplane_display(struct snis_entity *o, double range)
 {
 	static struct mesh *ring_mesh = 0;
@@ -13306,13 +13764,18 @@ static void draw_sciplane_display(struct snis_entity *o, double range)
 				continue;
 			}
 
+			double planet_radius = (go[i].type == OBJTYPE_PLANET &&
+					go[i].tsd.planet.radius > 0.0f) ?
+					(double) go[i].tsd.planet.radius : 0.0;
+			double cull_range = range + planet_radius;
+
 			dist2 = object_dist2(&go[i], o);
 			if (go[i].type == OBJTYPE_NEBULA) {
 				if (dist2 < go[i].tsd.nebula.r * go[i].tsd.nebula.r)
 					nebula_factor++;
 				continue;
 			}
-			if (dist2 > range * range) {
+			if (dist2 > cull_range * cull_range) {
 				/* follow selected guy outside bounds */
 				if (!(selected_guy_popout && &go[i] == curr_science_guy)) {
 					continue; /* not close enough */
@@ -13351,13 +13814,25 @@ static void draw_sciplane_display(struct snis_entity *o, double range)
 
 			if ( draw_popout_arc && tween > 0 ) {
 				/* show the flyout arc */
+				double arc_dist = planet_radius > 0.0 ?
+					fmax(0.0, dist - planet_radius) : dist;
 				sng_set_foreground(UI_COLOR(sci_plane_popout_arc));
-				draw_3d_mark_arc(instrumentecx, &ship_pos, dist, heading, mark * tween * 0.9);
+				draw_3d_mark_arc(instrumentecx, &ship_pos, arc_dist, heading, mark * tween * 0.9);
 			}
 
-			float sx, sy;
-			if (!transform_point(instrumentecx, display_pos.v.x, display_pos.v.y, display_pos.v.z,
+			float sx = -10000.0f, sy = -10000.0f;
+			int on_screen = 0;
+
+			if (planet_radius > 0.0) {
+				on_screen = draw_sciplane_planet(instrumentecx,
+					&go[i], &ship_pos, dist, range, tween,
+					&go[i] == curr_science_guy, &sx, &sy);
+			} else if (!transform_point(instrumentecx,
+						display_pos.v.x,
+						display_pos.v.y,
+						display_pos.v.z,
 						&sx, &sy)) {
+				on_screen = 1;
 				if (go[i].id != my_ship_id) /* We already drew ourself */
 					snis_draw_science_guy(&go[i], sx, sy, dist, bw, pwr, range,
 								&go[i] == curr_science_guy, nebula_factor);
@@ -13368,7 +13843,7 @@ static void draw_sciplane_display(struct snis_entity *o, double range)
 
 				/* check if contact is close to selected in 3d space */
 				double dist_to_selected = vec3_dist(&selected_pos, &contact_pos);
-				if (dist_to_selected < mark_popout_extra_dist) {
+				if (dist_to_selected - planet_radius < mark_popout_extra_dist) {
 					popout = 1;
 				} else {
 					/* check if contact is close to selected on sciplane */
@@ -13377,7 +13852,7 @@ static void draw_sciplane_display(struct snis_entity *o, double range)
 					vec3_add_self(&contact_m0_pos, &ship_pos);
 
 					double dist_to_selected_m0 = vec3_dist(&selected_m0_pos, &contact_m0_pos);
-					if (dist_to_selected_m0 < mark_popout_extra_dist) {
+					if (dist_to_selected_m0 - planet_radius < mark_popout_extra_dist) {
 						popout = 1;
 					}
 				}
@@ -13394,10 +13869,12 @@ static void draw_sciplane_display(struct snis_entity *o, double range)
 			science_guy[nscience_guys].waypoint_index = -1;
 			science_guy[nscience_guys].sx = sx;
 			science_guy[nscience_guys].sy = sy;
-			mouse_dist = (msx - sx) * (msx - sx) + (msy - sy) * (msy - sy);
-			if (mouse_dist < closest_distance || closest_distance < 0) {
-				closest_distance = mouse_dist;
-				closest_guy = nscience_guys;
+			if (on_screen) {
+				mouse_dist = (msx - sx) * (msx - sx) + (msy - sy) * (msy - sy);
+				if (mouse_dist < closest_distance || closest_distance < 0) {
+					closest_distance = mouse_dist;
+					closest_guy = nscience_guys;
+				}
 			}
 			if (&go[i] == curr_science_guy) {
 				selected_guy_still_visible = 1;
