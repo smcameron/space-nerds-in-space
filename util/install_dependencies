@@ -191,7 +191,26 @@ apt_install_package()
 
 apt_already_installed()
 {
-	dpkg -l "$1" > /dev/null 2>&1
+	if dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null | grep -Eq '^(install|hold) ok installed$'
+	then
+		return 0
+	fi
+	# Also check if $1 is a virtual package provided by an installed package
+	# (e.g. libcurl-dev provided by libcurl4-openssl-dev).
+	dpkg-query -W -f='${Status}\t${Provides}\n' 2>/dev/null | awk -F'\t' -v pkg="$1" '
+		$1 ~ /^(install|hold) ok installed$/ && $2 != "" {
+			n = split($2, a, ",")
+			for (i = 1; i <= n; i++) {
+				gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[i])
+				sub(/[[:space:]].*$/, "", a[i])
+				if (a[i] == pkg) {
+					found = 1
+					exit 0
+				}
+			}
+		}
+		END { exit !found }
+	'
 	return $?
 }
 
