@@ -37,6 +37,8 @@ static void *expire_lobbies(__attribute__((unused)) void *cookie)
 		for (i = 0; i < nlobbies;) {
 
 			if (stale_lobby[i] > LOBBY_STALENESS_THRESHOLD) {
+				memmove(&lobbylist[i], &lobbylist[i + 1],
+						sizeof(lobbylist[0]) * (nlobbies - i - 1));
 				memmove(&stale_lobby[i], &stale_lobby[i + 1],
 						sizeof(stale_lobby[0]) * (nlobbies - i - 1));
 				nlobbies--;
@@ -125,10 +127,11 @@ static void *broadcast_recv_thread(__attribute__((unused)) void *arg)
 
 	do {
 		memset(&payload, 0, sizeof(payload));
+		remote_addr_len = sizeof(remote_addr);
 		rc = recvfrom(bcast, &payload, sizeof(payload), 0, &remote_addr, &remote_addr_len);
 		if (rc < 0) {
 			fprintf(stderr, "recvfrom failed: %s\n", strerror(errno));
-		} else {
+		} else if (rc == (int) sizeof(payload)) {
 			/* fprintf(stderr, "Received broadcast lobby info: addr = %08x, port = %04x\n",
 				ntohl(payload.ipaddr), ntohs(payload.port)); */
 			save_payload(&payload);

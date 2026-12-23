@@ -39,6 +39,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <ifaddrs.h>
+#include <net/if.h>
 #include <signal.h>
 
 #include "ssgl.h"
@@ -464,100 +465,183 @@ struct broadcast_lobby_thread_info {
 	unsigned short tcp_port;
 };
 
-static void *broadcast_lobby_info(__attribute__((unused)) void *arg)
+#define MAX_BCAST_INTERFACES 64
+
+struct bcast_interface {
+	uint32_t ipaddr;
+	uint32_t broadcast;
+};
+
+static int broadcast_on_interface(uint32_t ipaddr, uint32_t broadcast,
+				unsigned short udp_port,
+				const struct ssgl_lobby_descriptor *template_payload)
+{
+	struct sockaddr_in bind_addr, bcast_addr;
+	struct ssgl_lobby_descriptor payload;
+	int bcast, on, rc;
+
+	bcast = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (bcast < 0) {
+		ssgl_log(SSGL_ERROR, "broadcast_lobby_info: socket() failed: %s\n", strerror(errno));
+		return -1;
+	}
+
+	on = 1;
+	rc = setsockopt(bcast, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
+	if (rc < 0) {
+		ssgl_log(SSGL_ERROR, "broadcast_lobby_info: setsockopt(SO_BROADCAST) failed: %s\n",
+			strerror(errno));
+		close(bcast);
+		return -1;
+	}
+
+	memset(&bind_addr, 0, sizeof(bind_addr));
+	bind_addr.sin_family = AF_INET;
+	bind_addr.sin_addr.s_addr = ipaddr;
+	bind_addr.sin_port = 0;
+	rc = bind(bcast, (struct sockaddr *) &bind_addr, sizeof(bind_addr));
+	if (rc < 0) {
+		ssgl_log(SSGL_WARN, "broadcast_lobby_info: bind() failed: %s\n", strerror(errno));
+		close(bcast);
+		return -1;
+	}
+
+	memset(&bcast_addr, 0, sizeof(bcast_addr));
+	bcast_addr.sin_family = AF_INET;
+	bcast_addr.sin_addr.s_addr = broadcast;
+	bcast_addr.sin_port = udp_port;
+
+	payload = *template_payload;
+	payload.ipaddr = ipaddr;
+	rc = sendto(bcast, &payload, sizeof(payload), 0,
+			(struct sockaddr *) &bcast_addr, sizeof(bcast_addr));
+	if (rc < 0) {
+		char ip_str[INET_ADDRSTRLEN];
+		char bcast_str[INET_ADDRSTRLEN];
+
+		inet_ntop(AF_INET, &ipaddr, ip_str, sizeof(ip_str));
+		inet_ntop(AF_INET, &broadcast, bcast_str, sizeof(bcast_str));
+		ssgl_log(SSGL_ERROR, "broadcast_lobby_info: sendto %s via %s failed: %s\n",
+			bcast_str, ip_str, strerror(errno));
+		close(bcast);
+		return -1;
+	}
+
+	close(bcast);
+	return 0;
+}
+
+static void broadcast_lobby_once(unsigned short udp_port,
+				const struct ssgl_lobby_descriptor *template_payload)
+{
+	static struct bcast_interface prev_ifaces[MAX_BCAST_INTERFACES];
+	static int prev_count = -1;
+	struct bcast_interface cur_ifaces[MAX_BCAST_INTERFACES];
+	int cur_count = 0;
+	struct ifaddrs *ifaddr, *a;
+	int i, rc;
+
+	rc = getifaddrs(&ifaddr);
+	if (rc < 0) {
+		ssgl_log(SSGL_ERROR, "broadcast_lobby_info: getifaddrs() failed: %s\n",
+			strerror(errno));
+		return;
+	}
+
+	for (a = ifaddr; a; a = a->ifa_next) {
+		uint32_t ipaddr, broadcast;
+		int duplicate = 0;
+
+		if (a->ifa_addr == NULL || a->ifa_addr->sa_family != AF_INET)
+			continue;
+		if (!(a->ifa_flags & IFF_UP) || !(a->ifa_flags & IFF_BROADCAST) ||
+			(a->ifa_flags & IFF_LOOPBACK))
+			continue;
+
+		ipaddr = ((struct sockaddr_in *) a->ifa_addr)->sin_addr.s_addr;
+		if (ipaddr == 0)
+			continue;
+
+		if (a->ifa_broadaddr != NULL && a->ifa_broadaddr->sa_family == AF_INET) {
+			broadcast = ((struct sockaddr_in *) a->ifa_broadaddr)->sin_addr.s_addr;
+		} else if (a->ifa_netmask != NULL && a->ifa_netmask->sa_family == AF_INET) {
+			uint32_t netmask = ((struct sockaddr_in *) a->ifa_netmask)->sin_addr.s_addr;
+
+			broadcast = ~netmask | ipaddr;
+		} else {
+			continue;
+		}
+		if (broadcast == 0)
+			continue;
+
+		for (i = 0; i < cur_count; i++) {
+			if (cur_ifaces[i].ipaddr == ipaddr &&
+				cur_ifaces[i].broadcast == broadcast) {
+				duplicate = 1;
+				break;
+			}
+		}
+		if (duplicate)
+			continue;
+
+		if (cur_count >= MAX_BCAST_INTERFACES) {
+			ssgl_log(SSGL_WARN,
+				"broadcast_lobby_info: reached MAX_BCAST_INTERFACES (%d)\n",
+				MAX_BCAST_INTERFACES);
+			break;
+		}
+
+		cur_ifaces[cur_count].ipaddr = ipaddr;
+		cur_ifaces[cur_count].broadcast = broadcast;
+		cur_count++;
+
+		broadcast_on_interface(ipaddr, broadcast, udp_port, template_payload);
+	}
+	freeifaddrs(ifaddr);
+
+	if (cur_count != prev_count ||
+		memcmp(cur_ifaces, prev_ifaces, sizeof(cur_ifaces[0]) * cur_count) != 0) {
+		if (cur_count == 0) {
+			ssgl_log(SSGL_WARN,
+				"broadcast_lobby_info: no broadcast-capable IPv4 interfaces are up\n");
+		} else {
+			for (i = 0; i < cur_count; i++) {
+				char ip_str[INET_ADDRSTRLEN];
+				char bcast_str[INET_ADDRSTRLEN];
+
+				inet_ntop(AF_INET, &cur_ifaces[i].ipaddr, ip_str, sizeof(ip_str));
+				inet_ntop(AF_INET, &cur_ifaces[i].broadcast, bcast_str, sizeof(bcast_str));
+				ssgl_log(SSGL_INFO, "broadcasting IP addr %s to %s\n",
+					ip_str, bcast_str);
+			}
+		}
+		memcpy(prev_ifaces, cur_ifaces, sizeof(cur_ifaces[0]) * cur_count);
+		prev_count = cur_count;
+	}
+}
+
+static void *broadcast_lobby_info(void *arg)
 {
 	struct broadcast_lobby_thread_info *ports = arg;
-	int on, rc, bcast;
-	uint32_t ipaddr, netmask, broadcast;
-	struct ssgl_lobby_descriptor payload;
-	struct ifaddrs *ifaddr, *a;
-	struct sockaddr_in bcast_addr;
+	struct ssgl_lobby_descriptor template_payload;
 	static char hostname[32] = { 0 };
-	struct in_addr ip;
+	int rc;
 
 	if (hostname[0] == 0) {
 		rc = gethostname(hostname, sizeof(hostname) - 1);
 		if (rc)
 			memset(hostname, 0, sizeof(hostname));
-		hostname[31] = 0;
+		hostname[sizeof(hostname) - 1] = '\0';
 	}
 
-	/* Get the IP address of this machine's primary interface (the IP address of
-	 * interface that would be used to send a packet to 8.8.8.8 if we were to
-	 * try that. */
-	rc = ssgl_get_primary_host_ip_addr(&ipaddr);
-	if (rc < 0) {
-		ssgl_log(SSGL_WARN, "broadcast_lobby_info: Failed to get lobby host primary IP address: %s.\n",
-			strerror(errno));
-		return NULL;
-	}
-	ip.s_addr = ipaddr;
-	ssgl_log(SSGL_WARN, "broadcasting IP addr %s\n", inet_ntoa(ip));
-
-	/* Make ourselves a UDP datagram socket */
-	bcast = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-	if (bcast < 0) {
-		ssgl_log(SSGL_ERROR, "broadcast_lobby_info: socket() failed: %s\n", strerror(errno));
-		return NULL;
-	}
-
-	/* Set socket up for broadcasting */
-	on = 1;
-	rc = setsockopt(bcast, SOL_SOCKET, SO_REUSEADDR | SO_BROADCAST, (const char *) &on, sizeof(on));
-	if (rc < 0) {
-		ssgl_log(SSGL_ERROR, "setsockopt() failed: %s\n", strerror(errno));
-		close(bcast);
-		return NULL;
-	}
-
-	/* Get the netmask for our primary network interface */
-	rc = getifaddrs(&ifaddr);
-	if (rc < 0) {
-		ssgl_log(SSGL_ERROR, "getifaddrs() failed: %s\n", strerror(errno));
-		close(bcast);
-		return NULL;
-	}
-
-	netmask = 0xa5a5a5a5; /* guess something excessively improbable */
-	for (a = ifaddr; a; a = a->ifa_next) {
-		uint32_t s;
-		if (a->ifa_addr == NULL)
-			continue;
-		if (a->ifa_addr->sa_family != AF_INET)
-			continue;
-		s = ((struct sockaddr_in *) a->ifa_addr)->sin_addr.s_addr;
-		bcast_addr = *(struct sockaddr_in *) a->ifa_addr;
-		ssgl_log(SSGL_INFO, "comparing ipaddr %08x to %08x\n", s, ipaddr);
-		if (s == ipaddr) {
-			ssgl_log(SSGL_INFO, "Matched IP address %08x\n", ipaddr);
-			netmask = ((struct sockaddr_in *) a->ifa_netmask)->sin_addr.s_addr;
-			break;
-		}
-	}
-	if (ifaddr)
-		freeifaddrs(ifaddr);
-	if (netmask == 0xa5a5a5a5) {
-		ssgl_log(SSGL_ERROR, "failed to get netmask.\n");
-		close(bcast);
-		return NULL;
-	}
-	broadcast = ~netmask | ipaddr;
-	memcpy(&bcast_addr.sin_addr.s_addr, &broadcast, sizeof(broadcast));
-	bcast_addr.sin_port = ports->udp_port;
-
-	ssgl_log(SSGL_INFO, "netmask is %08x\n", netmask);
-	ssgl_log(SSGL_INFO, "broadcast is %08x\n", broadcast);
-	payload.ipaddr = ipaddr;
-	payload.port = ports->tcp_port;
-	memcpy(payload.hostname, hostname, sizeof(payload.hostname));
+	memset(&template_payload, 0, sizeof(template_payload));
+	template_payload.port = ports->tcp_port;
+	memcpy(template_payload.hostname, hostname, sizeof(template_payload.hostname));
 
 	do {
-		rc = sendto(bcast, &payload, sizeof(payload), 0, &bcast_addr, sizeof(struct sockaddr_in));
-		if (rc < 0)
-			ssgl_log(SSGL_ERROR, "sendto failed: %s\n", strerror(errno));
+		broadcast_lobby_once(ports->udp_port, &template_payload);
 		ssgl_sleep(2);
 	} while (1);
-	close(bcast);
 	return NULL;
 }
 
