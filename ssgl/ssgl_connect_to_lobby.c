@@ -27,12 +27,11 @@ OTHER DEALINGS IN THE SOFTWARE.
 #include <stdio.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <errno.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <string.h>
 #include <netdb.h>
-#include <sys/types.h>
-#include <sys/socket.h>
 #include <arpa/inet.h>
 
 #include "ssgl.h"
@@ -54,49 +53,68 @@ static int send_protocol_id_to_lobby(int lobbysock, int client)
 	return rc;
 }
 
+static const char *strip_brackets(const char *host, char *buf, size_t buflen)
+{
+	size_t len;
+
+	if (!host || host[0] != '[')
+		return host;
+	len = strlen(host);
+	if (len < 3 || host[len - 1] != ']' || len - 2 >= buflen)
+		return host;
+	memcpy(buf, host + 1, len - 2);
+	buf[len - 2] = '\0';
+	return buf;
+}
+
 static int ssgl_connect_to_lobby(char *ssgl_hostname, int client, int specific_port)
 {
-	int rc;
+	int rc, saved_errno = 0;
 	struct addrinfo *lobbyserverinfo, *i;
 	struct addrinfo hints;
-	int lobby_sock;
+	char hostbuf[1024];
+	char portstr[16];
+	const char *host;
+	int lobby_sock = -1;
 	unsigned short tcp_port;
 
 	if (specific_port > 0 && specific_port <= 65535)
 		tcp_port = htons((unsigned short) specific_port);
 	else
 		tcp_port = ssgl_get_gamelobby_port("tcp");
-	memset(&hints, 0, sizeof hints);
-	hints.ai_family = AF_INET;
+
+	host = strip_brackets(ssgl_hostname, hostbuf, sizeof(hostbuf));
+	snprintf(portstr, sizeof(portstr), "%u", (unsigned int) ntohs(tcp_port));
+
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_UNSPEC;
 	hints.ai_socktype = SOCK_STREAM;
-	hints.ai_flags = AI_PASSIVE;
 	hints.ai_protocol = IPPROTO_TCP;
-	rc = getaddrinfo(ssgl_hostname, NULL, &hints, &lobbyserverinfo);
-	if (rc) {
-		hints.ai_flags |= AI_NUMERICSERV;
-		rc = getaddrinfo(ssgl_hostname, GAMELOBBY_SERVICE_NUMBER_AS_STRING,
-					&hints, &lobbyserverinfo);
-		if (rc)
-			return rc;
-	}
+	hints.ai_flags = AI_NUMERICSERV;
+	rc = getaddrinfo(host, portstr, &hints, &lobbyserverinfo);
+	if (rc)
+		return rc;
 
 	for (i = lobbyserverinfo; i != NULL; i = i->ai_next) {
-		if (i->ai_family == AF_INET) {
-			struct sockaddr_in *s = (struct sockaddr_in *) lobbyserverinfo->ai_addr;
-			s->sin_port = tcp_port;
-			break;
+		if (i->ai_family != AF_INET && i->ai_family != AF_INET6)
+			continue;
+		lobby_sock = socket(i->ai_family, i->ai_socktype, i->ai_protocol);
+		if (lobby_sock < 0) {
+			saved_errno = errno;
+			continue;
 		}
+		if (connect(lobby_sock, i->ai_addr, i->ai_addrlen) == 0)
+			break;
+		saved_errno = errno;
+		close(lobby_sock);
+		lobby_sock = -1;
 	}
-	if (i == NULL)
+	freeaddrinfo(lobbyserverinfo);
+	if (lobby_sock < 0) {
+		if (saved_errno)
+			errno = saved_errno;
 		return -1;
-
-	lobby_sock = socket(AF_INET, SOCK_STREAM, i->ai_protocol); 
-	if (lobby_sock < 0)
-		return lobby_sock;
-
-	rc = connect(lobby_sock, i->ai_addr, i->ai_addrlen);
-	if (rc < 0)
-		return rc;
+	}
 
 	rc = send_protocol_id_to_lobby(lobby_sock, client);
 	if (rc) {
@@ -105,8 +123,7 @@ static int ssgl_connect_to_lobby(char *ssgl_hostname, int client, int specific_p
 		return rc;
 	}
 
-	freeaddrinfo(lobbyserverinfo);
-	return lobby_sock;	
+	return lobby_sock;
 }
 
 int ssgl_gameserver_connect_to_lobby_port(char *ssgl_hostname, int port)

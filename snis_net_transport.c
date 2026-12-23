@@ -43,10 +43,9 @@
 #define CONNECT_STAGGER_MS 250
 #define CONNECT_TIMEOUT_MS 5000
 
-static void apply_socket_options(int fd, char *errmsg, int errmsglen)
+static void apply_socket_options(int fd, int family, char *errmsg, int errmsglen)
 {
 	int flag = 1;
-	uint8_t iptos_lowdelay = IPTOS_LOWDELAY;
 	int rc;
 
 	rc = setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (char *) &flag, sizeof(int));
@@ -55,12 +54,41 @@ static void apply_socket_options(int fd, char *errmsg, int errmsglen)
 		if (errmsg && errmsglen > 0)
 			snprintf(errmsg, errmsglen, "setsockopt(TCP_NODELAY) failed.");
 	}
-	rc = setsockopt(fd, IPPROTO_IP, IP_TOS, &iptos_lowdelay, sizeof(uint8_t));
-	if (rc) {
-		fprintf(stderr, "setsockopt(IPTOS_LOWDELAY) failed.\n");
-		if (errmsg && errmsglen > 0)
-			snprintf(errmsg, errmsglen, "setsockopt(IPTOS_LOWDELAY) failed.");
+	if (family == AF_INET) {
+		uint8_t iptos_lowdelay = IPTOS_LOWDELAY;
+
+		rc = setsockopt(fd, IPPROTO_IP, IP_TOS, &iptos_lowdelay, sizeof(uint8_t));
+		if (rc) {
+			fprintf(stderr, "setsockopt(IPTOS_LOWDELAY) failed.\n");
+			if (errmsg && errmsglen > 0)
+				snprintf(errmsg, errmsglen, "setsockopt(IPTOS_LOWDELAY) failed.");
+		}
+#ifdef IPV6_TCLASS
+	} else if (family == AF_INET6) {
+		int tclass = IPTOS_LOWDELAY;
+
+		rc = setsockopt(fd, IPPROTO_IPV6, IPV6_TCLASS, &tclass, sizeof(tclass));
+		if (rc && errno != ENOPROTOOPT) {
+			fprintf(stderr, "setsockopt(IPV6_TCLASS) failed.\n");
+			if (errmsg && errmsglen > 0)
+				snprintf(errmsg, errmsglen, "setsockopt(IPV6_TCLASS) failed.");
+		}
+#endif
 	}
+}
+
+static const char *strip_brackets(const char *host, char *buf, size_t buflen)
+{
+	size_t len;
+
+	if (!host || host[0] != '[')
+		return host;
+	len = strlen(host);
+	if (len < 3 || host[len - 1] != ']' || len - 2 >= buflen)
+		return host;
+	memcpy(buf, host + 1, len - 2);
+	buf[len - 2] = '\0';
+	return buf;
 }
 
 static int64_t monotonic_ms(void)
@@ -73,64 +101,79 @@ static int64_t monotonic_ms(void)
 
 int snis_net_connect(const char *host, const char *port, char *errmsg, int errmsglen)
 {
-	int rc, fd;
+	int rc, fd = -1, connected_family = AF_UNSPEC, saved_errno = 0;
 	struct addrinfo *info, *i;
 	struct addrinfo hints;
-	int host_is_numeric, a, b, c, d;
+	char hostbuf[INET6_ADDRSTRLEN + 64];
+	const char *clean_host;
+	struct in_addr a4;
+	struct in6_addr a6;
+	int host_is_numeric = 0;
 	int port_is_numeric, p;
 
-	/* Check if the host is numeric... */
-	rc = sscanf(host, "%d.%d.%d.%d", &a, &b, &c, &d);
-	host_is_numeric = (rc == 4);
+	clean_host = strip_brackets(host, hostbuf, sizeof(hostbuf));
+
+	/* Check if host is a numeric IPv4 or IPv6 literal (without %zone). */
+	if (clean_host && !strchr(clean_host, '%')) {
+		if (inet_pton(AF_INET, clean_host, &a4) == 1 ||
+			inet_pton(AF_INET6, clean_host, &a6) == 1)
+			host_is_numeric = 1;
+	}
 	/* Check if the port is numeric */
 	rc = sscanf(port, "%d", &p);
 	port_is_numeric = (rc == 1);
 
 	memset(&hints, 0, sizeof(hints));
-	hints.ai_family = AF_INET;
+	hints.ai_family = AF_UNSPEC;
 	hints.ai_socktype = SOCK_STREAM;
-	hints.ai_flags = AI_PASSIVE |
-			(AI_NUMERICSERV * port_is_numeric) | (AI_NUMERICHOST * host_is_numeric);
-	rc = getaddrinfo(host, port, &hints, &info);
+	hints.ai_flags = (AI_NUMERICSERV * port_is_numeric) |
+			(AI_NUMERICHOST * host_is_numeric);
+	rc = getaddrinfo(clean_host, port, &hints, &info);
 	if (rc) {
 		fprintf(stderr, "snis_client: Failed looking up %s:%s: %s\n",
 			host, port, gai_strerror(rc));
-		snprintf(errmsg, errmsglen, "snis_client: Failed looking up %s:%s: %s\n",
+		if (errmsg && errmsglen > 0)
+			snprintf(errmsg, errmsglen, "snis_client: Failed looking up %s:%s: %s\n",
 				host, port, gai_strerror(rc));
 		return SNIS_NET_LOOKUP_FAILED;
 	}
 
-	for (i = info; i != NULL; i = i->ai_next)
-		if (i->ai_family == AF_INET)
+	for (i = info; i != NULL; i = i->ai_next) {
+		if (i->ai_family != AF_INET && i->ai_family != AF_INET6)
+			continue;
+		fd = socket(i->ai_family, i->ai_socktype, i->ai_protocol);
+		if (fd < 0) {
+			saved_errno = errno;
+			continue;
+		}
+		if (connect(fd, i->ai_addr, i->ai_addrlen) == 0) {
+			connected_family = i->ai_family;
 			break;
-	if (i == NULL) {
-		freeaddrinfo(info);
-		return SNIS_NET_LOOKUP_FAILED;
-	}
-
-	fd = socket(AF_INET, SOCK_STREAM, i->ai_protocol);
-	if (fd < 0) {
-		freeaddrinfo(info);
-		return SNIS_NET_CONNECT_FAILED;
-	}
-
-	rc = connect(fd, i->ai_addr, i->ai_addrlen);
-	freeaddrinfo(info);
-	if (rc < 0) {
-		fprintf(stderr, "Connect failed: %s\n", strerror(errno));
+		}
+		saved_errno = errno;
 		close(fd);
+		fd = -1;
+	}
+	freeaddrinfo(info);
+	if (fd < 0) {
+		if (saved_errno)
+			errno = saved_errno;
+		fprintf(stderr, "Connect failed: %s\n", strerror(errno));
+		if (errmsg && errmsglen > 0)
+			snprintf(errmsg, errmsglen, "Connect failed: %s", strerror(errno));
 		return SNIS_NET_CONNECT_FAILED;
 	}
 
-	apply_socket_options(fd, errmsg, errmsglen);
+	apply_socket_options(fd, connected_family, errmsg, errmsglen);
 	return fd;
 }
 
-int snis_net_connect_ipv4_addrs(const uint32_t *addrs, int naddrs,
-				uint16_t port, uint32_t *connected_addr,
-				char *errmsg, int errmsglen)
+int snis_net_connect_addrs(const struct ssgl_ipaddr *addrs, int naddrs,
+			uint16_t port, struct ssgl_ipaddr *connected_addr,
+			char *errmsg, int errmsglen)
 {
 	int fds[MAX_CONCURRENT_CONNECTS];
+	int families[MAX_CONCURRENT_CONNECTS];
 	int64_t start_ms[MAX_CONCURRENT_CONNECTS];
 	int i, n, active = 0, next_idx = 0, winner = -1;
 	int64_t next_start_ms;
@@ -144,6 +187,7 @@ int snis_net_connect_ipv4_addrs(const uint32_t *addrs, int naddrs,
 	n = naddrs < MAX_CONCURRENT_CONNECTS ? naddrs : MAX_CONCURRENT_CONNECTS;
 	for (i = 0; i < MAX_CONCURRENT_CONNECTS; i++) {
 		fds[i] = -1;
+		families[i] = AF_UNSPEC;
 		start_ms[i] = 0;
 	}
 
@@ -157,10 +201,16 @@ int snis_net_connect_ipv4_addrs(const uint32_t *addrs, int naddrs,
 		int rc;
 
 		while (next_idx < n && (active == 0 || now >= next_start_ms)) {
-			struct sockaddr_in sa;
+			struct sockaddr_storage ss;
+			socklen_t sslen = 0;
 			int fd, fl;
 
-			fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+			if (ssgl_ipaddr_to_sockaddr(&addrs[next_idx], port, 0,
+						&ss, &sslen) != 0) {
+				next_idx++;
+				continue;
+			}
+			fd = socket(ss.ss_family, SOCK_STREAM, IPPROTO_TCP);
 			if (fd < 0) {
 				next_idx++;
 				continue;
@@ -169,19 +219,16 @@ int snis_net_connect_ipv4_addrs(const uint32_t *addrs, int naddrs,
 			if (fl >= 0)
 				(void) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 
-			memset(&sa, 0, sizeof(sa));
-			sa.sin_family = AF_INET;
-			sa.sin_addr.s_addr = addrs[next_idx];
-			sa.sin_port = htons(port);
-
-			rc = connect(fd, (struct sockaddr *) &sa, sizeof(sa));
+			rc = connect(fd, (struct sockaddr *) &ss, sslen);
 			if (rc == 0) {
 				fds[next_idx] = fd;
+				families[next_idx] = ss.ss_family;
 				winner = next_idx;
 				break;
 			}
 			if (errno == EINPROGRESS) {
 				fds[next_idx] = fd;
+				families[next_idx] = ss.ss_family;
 				start_ms[next_idx] = now;
 				active++;
 				next_start_ms = now + CONNECT_STAGGER_MS;
@@ -279,10 +326,33 @@ int snis_net_connect_ipv4_addrs(const uint32_t *addrs, int naddrs,
 		if (fl >= 0)
 			(void) fcntl(fds[winner], F_SETFL, fl & ~O_NONBLOCK);
 	}
-	apply_socket_options(fds[winner], errmsg, errmsglen);
+	apply_socket_options(fds[winner], families[winner], errmsg, errmsglen);
 	if (connected_addr)
 		*connected_addr = addrs[winner];
 	return fds[winner];
+}
+
+int snis_net_connect_ipv4_addrs(const uint32_t *addrs, int naddrs,
+				uint16_t port, uint32_t *connected_addr,
+				char *errmsg, int errmsglen)
+{
+	struct ssgl_ipaddr dual[MAX_CONCURRENT_CONNECTS];
+	struct ssgl_ipaddr winner;
+	int i, n, fd;
+
+	if (!addrs || naddrs <= 0 || port == 0) {
+		if (errmsg && errmsglen > 0)
+			snprintf(errmsg, errmsglen, "No candidate server addresses");
+		return SNIS_NET_CONNECT_FAILED;
+	}
+	n = naddrs < MAX_CONCURRENT_CONNECTS ? naddrs : MAX_CONCURRENT_CONNECTS;
+	for (i = 0; i < n; i++)
+		ssgl_ipaddr_from_ipv4(&dual[i], addrs[i]);
+	memset(&winner, 0, sizeof(winner));
+	fd = snis_net_connect_addrs(dual, n, port, &winner, errmsg, errmsglen);
+	if (fd >= 0 && connected_addr)
+		(void) ssgl_ipaddr_to_ipv4(&winner, connected_addr);
+	return fd;
 }
 
 int snis_net_recv(int fd, void *buffer, int len)

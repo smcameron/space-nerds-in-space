@@ -23,6 +23,8 @@
 
 #include <stdint.h>
 
+#include "ssgl/ssgl_addrs.h"
+
 #ifdef DEFINE_SNIS_NET_TRANSPORT_GLOBALS
 #define GLOBAL
 #else
@@ -47,6 +49,16 @@ GLOBAL int snis_net_connect(const char *host, const char *port, char *errmsg, in
 GLOBAL int snis_net_connect_ipv4_addrs(const uint32_t *addrs, int naddrs,
 					uint16_t port, uint32_t *connected_addr,
 					char *errmsg, int errmsglen);
+
+/* Dual-stack staggered connect across IPv4 and/or IPv6 candidates.
+ * Each entry in addrs[0..naddrs-1] is tried on port (host byte order),
+ * staggering attempts so an unreachable address does not stall subsequent
+ * candidates. If connected_addr is non-NULL, stores the winning address on
+ * success. Returns a connected descriptor, or SNIS_NET_CONNECT_FAILED.
+ */
+GLOBAL int snis_net_connect_addrs(const struct ssgl_ipaddr *addrs, int naddrs,
+				uint16_t port, struct ssgl_ipaddr *connected_addr,
+				char *errmsg, int errmsglen);
 
 /* Like recv(2) and send(2), without flags. */
 GLOBAL int snis_net_recv(int fd, void *buffer, int len);

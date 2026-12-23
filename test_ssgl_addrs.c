@@ -637,6 +637,94 @@ static void test_dual_stack_ranking(void)
 	check_ipaddr_at("dual cand4 ::1", out, n, 0, "::1");
 }
 
+static void test_dual_stack_connect(void)
+{
+	struct sockaddr_in6 sa;
+	socklen_t salen = sizeof(sa);
+	struct ssgl_ipaddr addrs[2], connected;
+	char errmsg[128], portstr[16];
+	char b = 'V', got = 0;
+	uint16_t port;
+	int listen_fd, cli_fd, srv_fd, fl;
+
+	listen_fd = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+	total_tests++;
+	if (listen_fd < 0) {
+		fprintf(stderr, "FAIL dual connect socket() failed\n");
+		tests_failed++;
+		return;
+	}
+	memset(&sa, 0, sizeof(sa));
+	sa.sin6_family = AF_INET6;
+	inet_pton(AF_INET6, "::1", &sa.sin6_addr);
+	sa.sin6_port = 0;
+	if (bind(listen_fd, (struct sockaddr *) &sa, sizeof(sa)) < 0 ||
+		listen(listen_fd, 4) < 0 ||
+		getsockname(listen_fd, (struct sockaddr *) &sa, &salen) < 0) {
+		fprintf(stderr, "FAIL dual connect listener setup failed\n");
+		tests_failed++;
+		close(listen_fd);
+		return;
+	}
+	port = ntohs(sa.sin6_port);
+	snprintf(portstr, sizeof(portstr), "%u", (unsigned int) port);
+
+	/* 127.0.0.2 refuses immediately; ::1 accepts. */
+	addrs[0] = ipa("127.0.0.2");
+	addrs[1] = ipa("::1");
+	memset(&connected, 0, sizeof(connected));
+	cli_fd = snis_net_connect_addrs(addrs, 2, port, &connected,
+					errmsg, sizeof(errmsg));
+	total_tests++;
+	if (cli_fd < 0) {
+		fprintf(stderr, "FAIL dual connect failover failed: %s\n", errmsg);
+		tests_failed++;
+		close(listen_fd);
+		return;
+	}
+	check_ipaddr_at("dual connect winner", &connected, 1, 0, "::1");
+	fl = fcntl(cli_fd, F_GETFL, 0);
+	check_int("dual connect blocking", (fl >= 0 && !(fl & O_NONBLOCK)), 1);
+
+	srv_fd = accept(listen_fd, NULL, NULL);
+	total_tests++;
+	if (srv_fd < 0) {
+		fprintf(stderr, "FAIL dual connect accept() failed\n");
+		tests_failed++;
+	} else {
+		check_int("dual connect send byte", (int) write(cli_fd, &b, 1), 1);
+		check_int("dual connect recv byte", (int) read(srv_fd, &got, 1), 1);
+		check_int("dual connect byte match", (int) got, (int) b);
+		close(srv_fd);
+	}
+	snis_net_close(cli_fd);
+
+	/* snis_net_connect() with bare and bracketed IPv6 literal. */
+	cli_fd = snis_net_connect("::1", portstr, errmsg, sizeof(errmsg));
+	check_int("snis_net_connect ::1", cli_fd >= 0, 1);
+	if (cli_fd >= 0) {
+		srv_fd = accept(listen_fd, NULL, NULL);
+		if (srv_fd >= 0)
+			close(srv_fd);
+		snis_net_close(cli_fd);
+	}
+
+	cli_fd = snis_net_connect("[::1]", portstr, errmsg, sizeof(errmsg));
+	check_int("snis_net_connect [::1]", cli_fd >= 0, 1);
+	if (cli_fd >= 0) {
+		srv_fd = accept(listen_fd, NULL, NULL);
+		if (srv_fd >= 0)
+			close(srv_fd);
+		snis_net_close(cli_fd);
+	}
+
+	close(listen_fd);
+
+	cli_fd = snis_net_connect_addrs(&addrs[1], 1, port, &connected,
+					errmsg, sizeof(errmsg));
+	check_int("dual connect refused fails", cli_fd, SNIS_NET_CONNECT_FAILED);
+}
+
 int main(void)
 {
 	test_helpers();
@@ -648,6 +736,7 @@ int main(void)
 	test_dual_stack_helpers();
 	test_dual_stack_local_and_bind();
 	test_dual_stack_ranking();
+	test_dual_stack_connect();
 
 	printf("test_ssgl_addrs: %d tests, %d failed\n", total_tests, tests_failed);
 	return tests_failed ? 1 : 0;

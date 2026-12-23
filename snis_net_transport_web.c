@@ -309,6 +309,33 @@ int snis_net_connect_ipv4_addrs(const uint32_t *addrs, int naddrs,
 	return SNIS_NET_CONNECT_FAILED;
 }
 
+int snis_net_connect_addrs(const struct ssgl_ipaddr *addrs, int naddrs,
+			uint16_t port, struct ssgl_ipaddr *connected_addr,
+			char *errmsg, int errmsglen)
+{
+	char hoststr[INET6_ADDRSTRLEN];
+	char portstr[16];
+	int i, fd;
+
+	if (!addrs || naddrs <= 0 || port == 0) {
+		if (errmsg && errmsglen > 0)
+			snprintf(errmsg, errmsglen, "No candidate server addresses");
+		return SNIS_NET_CONNECT_FAILED;
+	}
+	snprintf(portstr, sizeof(portstr), "%u", (unsigned int) port);
+	for (i = 0; i < naddrs; i++) {
+		if (ssgl_ipaddr_to_str(&addrs[i], hoststr, sizeof(hoststr)) != 0)
+			continue;
+		fd = snis_net_connect(hoststr, portstr, errmsg, errmsglen);
+		if (fd >= 0) {
+			if (connected_addr)
+				*connected_addr = addrs[i];
+			return fd;
+		}
+	}
+	return SNIS_NET_CONNECT_FAILED;
+}
+
 int snis_net_recv(int fd, void *buffer, int len)
 {
 	struct web_socket *ws;

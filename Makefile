@@ -859,8 +859,8 @@ $(OD)/util/generate_solarsystem_positions.o:	${OD}/string-utils.o
 util/generate_solarsystem_positions:	util/generate_solarsystem_positions.o ${OD}/string-utils.o ${OD}/stacktrace.o
 	$(CC) ${MYCFLAGS} -o $@ util/generate_solarsystem_positions.o ${OD}/string-utils.o ${OD}/stacktrace.o -lm
 
-$(OD)/snis_net_transport.o:	snis_net_transport.h
-$(OD)/snis_net_transport_web.o:	snis_net_transport.h
+$(OD)/snis_net_transport.o:	snis_net_transport.h ssgl/ssgl_addrs.h
+$(OD)/snis_net_transport_web.o:	snis_net_transport.h ssgl/ssgl_addrs.h
 $(OD)/snis_main_loop.o:	snis_main_loop.h
 $(OD)/snis_main_loop_web.o:	snis_main_loop.h
 $(OD)/snis_asset_fetch.o:	snis_asset_fetch.h

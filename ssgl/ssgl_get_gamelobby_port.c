@@ -7,6 +7,15 @@
 
 #include "ssgl.h"
 
+static unsigned short sockaddr_port(const struct sockaddr *sa)
+{
+	if (sa->sa_family == AF_INET)
+		return ((const struct sockaddr_in *) sa)->sin_port;
+	if (sa->sa_family == AF_INET6)
+		return ((const struct sockaddr_in6 *) sa)->sin6_port;
+	return htons(2914);
+}
+
 unsigned short ssgl_get_gamelobby_port(char *proto)
 {
 	struct addrinfo hints;
@@ -25,27 +34,27 @@ unsigned short ssgl_get_gamelobby_port(char *proto)
 		}
 	}
 
-	/* Find the gamelobby tcp port */
+	/* Find the gamelobby port */
 	memset(&hints, 0, sizeof(hints));
-	hints.ai_family = AF_INET;
-	hints.ai_socktype = SOCK_STREAM;
-	hints.ai_flags = 0;
-	if (strcmp(proto, "tcp") == 0)
-		hints.ai_protocol = IPPROTO_TCP;
-	else if (strcmp(proto, "udp") == 0)
+	hints.ai_family = AF_UNSPEC;
+	if (strcmp(proto, "udp") == 0) {
+		hints.ai_socktype = SOCK_DGRAM;
 		hints.ai_protocol = IPPROTO_UDP;
+	} else {
+		hints.ai_socktype = SOCK_STREAM;
+		hints.ai_protocol = IPPROTO_TCP;
+	}
+	hints.ai_flags = 0;
 	rc = getaddrinfo(NULL, GAMELOBBY_SERVICE_NAME, &hints, &lobbyserverinfo);
 	if (rc == 0) {
-		struct sockaddr_in *s = (struct sockaddr_in *) lobbyserverinfo->ai_addr;
-		port = s->sin_port;
+		port = sockaddr_port(lobbyserverinfo->ai_addr);
 		freeaddrinfo(lobbyserverinfo);
 	} else {
 		hints.ai_flags |= AI_NUMERICSERV;
 		rc = getaddrinfo(NULL, GAMELOBBY_SERVICE_NUMBER_AS_STRING,
 					&hints, &lobbyserverinfo);
 		if (rc == 0) {
-			struct sockaddr_in *s = (struct sockaddr_in *) lobbyserverinfo->ai_addr;
-			port = s->sin_port;
+			port = sockaddr_port(lobbyserverinfo->ai_addr);
 			freeaddrinfo(lobbyserverinfo);
 		} else {
 			port = htons(2914);
