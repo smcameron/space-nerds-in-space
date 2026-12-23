@@ -2456,7 +2456,7 @@ int main(int argc, char *argv[])
 	struct ssgl_game_server gameserver;
 	int i, rc, naddrs;
 	pthread_t lobby_thread;
-	uint32_t addrs[SSGL_MAX_IPADDRS];
+	struct ssgl_ipaddr addrs[SSGL_MAX_IPADDRS];
 
 	print_args(argc, argv);
 	unignore_sigchld();
@@ -2493,18 +2493,18 @@ int main(int argc, char *argv[])
 	 */
 	memset(&gameserver, 0, sizeof(gameserver));
 	if (bind_ipaddr != 0) {
-		gameserver.ipaddr = bind_ipaddr;
-		gameserver.ipaddrs[0] = bind_ipaddr;
+		ssgl_ipaddr_from_ipv4(&gameserver.ipaddr, bind_ipaddr);
+		gameserver.ipaddrs[0] = gameserver.ipaddr;
 		gameserver.nipaddrs = 1;
 		fprintf(stderr, "snis_multiverse: Starting to run on %s:%d (pinned)\n",
 			bind_ip_str, listener_port);
 	} else {
-		naddrs = ssgl_get_local_ipv4_addrs(addrs, SSGL_MAX_IPADDRS);
+		naddrs = ssgl_get_local_addrs(addrs, SSGL_MAX_IPADDRS);
 		fprintf(stderr, "snis_multiverse: Starting to run on port %d (local IPs:", listener_port);
 		for (i = 0; i < naddrs; i++) {
-			char ip_str[INET_ADDRSTRLEN];
+			char ip_str[INET6_ADDRSTRLEN];
 
-			inet_ntop(AF_INET, &addrs[i], ip_str, sizeof(ip_str));
+			ssgl_ipaddr_to_str(&addrs[i], ip_str, sizeof(ip_str));
 			fprintf(stderr, "%s%s", i == 0 ? " " : ", ", ip_str);
 		}
 		fprintf(stderr, ")\n");

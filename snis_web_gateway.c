@@ -213,15 +213,21 @@ static void replace_lobby_addresses(struct ssgl_game_server *game_server, int co
 	nallowed = j;
 	for (i = 0; i < count; i++) {
 		int k;
+		uint32_t ip4;
 
-		addr.s_addr = game_server[i].ipaddr;
-		allow_address_locked(addr, ntohs(game_server[i].port), 1);
-		addr.s_addr = game_server[i].real_ipaddr;
-		allow_address_locked(addr, ntohs(game_server[i].port), 1);
+		if (ssgl_ipaddr_to_ipv4(&game_server[i].ipaddr, &ip4) == 0) {
+			addr.s_addr = ip4;
+			allow_address_locked(addr, ntohs(game_server[i].port), 1);
+		}
+		if (ssgl_ipaddr_to_ipv4(&game_server[i].real_ipaddr, &ip4) == 0) {
+			addr.s_addr = ip4;
+			allow_address_locked(addr, ntohs(game_server[i].port), 1);
+		}
 		for (k = 0; k < game_server[i].nipaddrs && k < SSGL_MAX_IPADDRS; k++) {
-			if (game_server[i].ipaddrs[k] == 0)
+			if (ssgl_ipaddr_to_ipv4(&game_server[i].ipaddrs[k], &ip4) != 0 ||
+				ip4 == 0)
 				continue;
-			addr.s_addr = game_server[i].ipaddrs[k];
+			addr.s_addr = ip4;
 			allow_address_locked(addr, ntohs(game_server[i].port), 1);
 		}
 	}

@@ -108,9 +108,12 @@ static void *update_lobby_thread(void *arg)
 			int n;
 
 			memset(gameserver.ipaddrs, 0, sizeof(gameserver.ipaddrs));
-			n = ssgl_get_local_ipv4_addrs(gameserver.ipaddrs, SSGL_MAX_IPADDRS);
+			n = ssgl_get_local_addrs(gameserver.ipaddrs, SSGL_MAX_IPADDRS);
 			gameserver.nipaddrs = (uint8_t) (n > 0 ? n : 0);
-			gameserver.ipaddr = (n > 0) ? gameserver.ipaddrs[0] : 0;
+			if (n > 0)
+				gameserver.ipaddr = gameserver.ipaddrs[0];
+			else
+				memset(&gameserver.ipaddr, 0, sizeof(gameserver.ipaddr));
 		}
 		lobbysock = ssgl_gameserver_connect_to_lobby(lobbyhost);
 		if (lobbysock < 0) {
@@ -146,9 +149,9 @@ int ssgl_register_gameserver(char *lobbyhost, struct ssgl_game_server *gameserve
 	if (arg->gameserver.server_id == 0)
 		arg->gameserver.server_id = generate_server_id();
 	arg->dynamic_addrs = (arg->gameserver.nipaddrs == 0 &&
-				arg->gameserver.ipaddr == 0);
+				arg->gameserver.ipaddr.family == SSGL_AF_NONE);
 	if (!arg->dynamic_addrs && arg->gameserver.nipaddrs == 0 &&
-		arg->gameserver.ipaddr != 0) {
+		arg->gameserver.ipaddr.family != SSGL_AF_NONE) {
 		arg->gameserver.ipaddrs[0] = arg->gameserver.ipaddr;
 		arg->gameserver.nipaddrs = 1;
 	}

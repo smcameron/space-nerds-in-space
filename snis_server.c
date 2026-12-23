@@ -271,8 +271,8 @@ static uint32_t bind_ipaddr = 0; /* network byte order; 0 = all interfaces */
 
 static struct multiverse_server_info {
 	int sock;			/* Socket to the snis_multiverse process */
-	uint32_t ipaddr;		/* IP address of snis_multiverse obtained from ssgl_server */
-	uint32_t real_ipaddr;		/* Alternate IP address obtained from ssgl, both network byte order */
+	struct ssgl_ipaddr ipaddr;		/* IP address of snis_multiverse obtained from ssgl_server */
+	struct ssgl_ipaddr real_ipaddr;		/* Alternate IP address obtained from ssgl */
 	uint64_t server_id;		/* SSGL server_id of connected snis_multiverse */
 	uint16_t port;			/* listening port of snis_multiverse obtained from ssgl_server */
 	pthread_t read_thread;		/* Thread that reads from snis_multiverse */
@@ -10330,7 +10330,7 @@ static int player_attempt_warpgate_jump(struct snis_entity *warpgate, struct sni
 		fprintf(stderr, "BUG: %s:%d player ship has no bridge\n", __FILE__, __LINE__);
 		return 0;
 	}
-	if (bridgelist[b].warp_gate_ticket.ipaddr == 0) { /* No ticket? No warp. */
+	if (bridgelist[b].warp_gate_ticket.ipaddr.family == SSGL_AF_NONE) { /* No ticket? No warp. */
 		static uint32_t last_msg_time = 0;
 
 		/* Throttle this message to once per 30secs... should be per-bridge, but, eh. */
@@ -18027,7 +18027,7 @@ static void meta_comms_inventory(char *name, struct game_client *c, char *txt)
 			ship->tsd.ship.mining_bots,
 			ship->tsd.ship.mining_bots == 1 ? "" : "S");
 	send_comms_packet(NULL, name, ch, " CASH ON HAND:  $%.2f", ship->tsd.ship.wallet);
-	if (bridgelist[c->bridge].warp_gate_ticket.ipaddr != 0) /* ticket currently held? */
+	if (bridgelist[c->bridge].warp_gate_ticket.ipaddr.family != SSGL_AF_NONE) /* ticket currently held? */
 		send_comms_packet(NULL, name, ch, " HOLDING WARP-GATE TICKET TO %s\n",
 			bridgelist[c->bridge].warp_gate_ticket.location);
 	if (bridgelist[c->bridge].nship_id_chips > 0) {
@@ -19942,7 +19942,7 @@ static void warp_gate_ticket_buying_npc_bot(__attribute__((unused)) struct snis_
 		free(gameserver);
 		return;
 	}
-	if (bridgelist[bridge].warp_gate_ticket.ipaddr == 0) { /* no current ticket held */
+	if (bridgelist[bridge].warp_gate_ticket.ipaddr.family == SSGL_AF_NONE) { /* no current ticket held */
 		send_comms_packet(sb, sbname, ch, "WARP-GATE TICKET TO %s BOOKED\n",
 					gameserver[selection].location);
 	} else {
@@ -30121,7 +30121,7 @@ static void register_with_game_lobby(char *lobbyhost, int port,
 	char *servernick, char *gameinstance, char *location)
 {
 	struct ssgl_game_server gs;
-	uint32_t addrs[SSGL_MAX_IPADDRS];
+	struct ssgl_ipaddr addrs[SSGL_MAX_IPADDRS];
 	int naddrs, i;
 
 	memset(&gs, 0, sizeof(gs));
@@ -30136,24 +30136,24 @@ static void register_with_game_lobby(char *lobbyhost, int port,
 	strcpy(gs.game_type, "SNIS");
 
 	if (bind_ipaddr != 0) {
-		char ip_str[INET_ADDRSTRLEN];
+		char ip_str[INET6_ADDRSTRLEN];
 
-		gs.ipaddr = bind_ipaddr;
-		gs.ipaddrs[0] = bind_ipaddr;
+		ssgl_ipaddr_from_ipv4(&gs.ipaddr, bind_ipaddr);
+		gs.ipaddrs[0] = gs.ipaddr;
 		gs.nipaddrs = 1;
-		inet_ntop(AF_INET, &bind_ipaddr, ip_str, sizeof(ip_str));
+		ssgl_ipaddr_to_str(&gs.ipaddr, ip_str, sizeof(ip_str));
 		fprintf(stderr, "%s: Registering pinned IP/port %s:%d\n",
 			logprefix(), ip_str, port);
 	} else {
 		/* Leave ipaddr/nipaddrs zero so ssgl_register_gameserver() dynamically
-		 * refreshes all local IPv4 addresses on every heartbeat.
+		 * refreshes all local addresses on every heartbeat.
 		 */
-		naddrs = ssgl_get_local_ipv4_addrs(addrs, SSGL_MAX_IPADDRS);
+		naddrs = ssgl_get_local_addrs(addrs, SSGL_MAX_IPADDRS);
 		fprintf(stderr, "%s: Registering port %d (local IPs:", logprefix(), port);
 		for (i = 0; i < naddrs; i++) {
-			char ip_str[INET_ADDRSTRLEN];
+			char ip_str[INET6_ADDRSTRLEN];
 
-			inet_ntop(AF_INET, &addrs[i], ip_str, sizeof(ip_str));
+			ssgl_ipaddr_to_str(&addrs[i], ip_str, sizeof(ip_str));
 			fprintf(stderr, "%s%s", i == 0 ? " " : ", ", ip_str);
 		}
 		fprintf(stderr, ")\n");
@@ -35264,16 +35264,16 @@ static void connect_to_multiverse(struct multiverse_server_info *msi,
 {
 	int rc, i;
 	int sock = -1;
-	struct ssgl_ipv4_iface local_ifaces[64];
-	uint32_t candidates[SSGL_MAX_IPADDRS + 2];
-	uint32_t lobby_peer_ip, connected_ip = 0;
+	struct ssgl_iface local_ifaces[64];
+	struct ssgl_ipaddr candidates[SSGL_MAX_IPADDRS + 2];
+	struct ssgl_ipaddr lobby_peer, connected_addr;
 	uint16_t port;
 	int nlocal, ncandidates;
 	char response[100];
 	char starsystem_name[SSGL_LOCATIONSIZE];
 	char portstr[50];
 	char errmsg[256];
-	char ip_str[INET_ADDRSTRLEN];
+	char ip_str[INET6_ADDRSTRLEN];
 
 	assert(msi);
 	assert(gs);
@@ -35281,33 +35281,35 @@ static void connect_to_multiverse(struct multiverse_server_info *msi,
 	port = ntohs(gs->port);
 	snprintf(portstr, sizeof(portstr), "%u", (unsigned int) port);
 
-	nlocal = ssgl_get_local_ipv4_ifaces(local_ifaces, 64);
+	nlocal = ssgl_get_local_ifaces(local_ifaces, 64, 0);
 	if (nlocal < 0)
 		nlocal = 0;
-	lobby_peer_ip = server_tracker_get_lobby_peer_ip(server_tracker);
-	ncandidates = ssgl_build_connect_candidates(candidates, ARRAYSIZE(candidates),
-				gs->ipaddrs, gs->nipaddrs, gs->ipaddr, gs->real_ipaddr,
+	memset(&lobby_peer, 0, sizeof(lobby_peer));
+	memset(&connected_addr, 0, sizeof(connected_addr));
+	(void) server_tracker_get_lobby_peer_addr(server_tracker, &lobby_peer);
+	ncandidates = ssgl_build_connect_ipaddr_candidates(candidates, ARRAYSIZE(candidates),
+				gs->ipaddrs, gs->nipaddrs, &gs->ipaddr, &gs->real_ipaddr,
 				(gs->flags & SSGL_GS_FLAG_SAME_HOST_AS_LOBBY) != 0,
-				lobby_peer_ip, local_ifaces, nlocal);
+				&lobby_peer, local_ifaces, nlocal);
 
 	if (multiverse_debug) {
 		fprintf(stderr, "%s: connecting to multiverse port %u via candidates:",
 			logprefix(), (unsigned int) port);
 		for (i = 0; i < ncandidates; i++) {
-			inet_ntop(AF_INET, &candidates[i], ip_str, sizeof(ip_str));
+			ssgl_ipaddr_to_str(&candidates[i], ip_str, sizeof(ip_str));
 			fprintf(stderr, "%s%s", i == 0 ? " " : ", ", ip_str);
 		}
 		fprintf(stderr, "\n");
 	}
 
 	errmsg[0] = '\0';
-	sock = snis_net_connect_ipv4_addrs(candidates, ncandidates, port,
-				&connected_ip, errmsg, sizeof(errmsg));
+	sock = snis_net_connect_addrs(candidates, ncandidates, port,
+				&connected_addr, errmsg, sizeof(errmsg));
 	if (sock < 0 && lobbyhost && NAT_ghetto_mode) {
 		/* NAT ghetto mode: fall back to connecting to lobbyhost directly. */
 		fprintf(stderr, "Trying NAT ghetto method via %s/%s ...\n",
 			lobbyhost, portstr);
-		connected_ip = 0;
+		memset(&connected_addr, 0, sizeof(connected_addr));
 		sock = snis_net_connect(lobbyhost, portstr, errmsg, sizeof(errmsg));
 	}
 	if (sock < 0) {
@@ -35362,8 +35364,8 @@ static void connect_to_multiverse(struct multiverse_server_info *msi,
 	}
 	if (multiverse_debug) {
 		fprintf(stderr, "%s: write starsystem name %s to multiverse\n", logprefix(), starsystem_name);
-		if (connected_ip) {
-			inet_ntop(AF_INET, &connected_ip, ip_str, sizeof(ip_str));
+		if (connected_addr.family != SSGL_AF_NONE) {
+			ssgl_ipaddr_to_str(&connected_addr, ip_str, sizeof(ip_str));
 			fprintf(stderr, "%s: connected to snis_multiverse (%s/%hu on socket %d)\n",
 				logprefix(), ip_str, port, sock);
 		} else {
@@ -35373,7 +35375,7 @@ static void connect_to_multiverse(struct multiverse_server_info *msi,
 	}
 
 	msi->sock = sock;
-	msi->ipaddr = connected_ip ? connected_ip : gs->ipaddr;
+	msi->ipaddr = (connected_addr.family != SSGL_AF_NONE) ? connected_addr : gs->ipaddr;
 	msi->real_ipaddr = gs->real_ipaddr;
 	msi->server_id = gs->server_id;
 	msi->port = port;
@@ -35417,14 +35419,17 @@ error:
 
 static void disconnect_from_multiverse(struct multiverse_server_info *msi)
 {
-	unsigned char *x;
+	char ip_str[INET6_ADDRSTRLEN];
 
 	assert(multiverse_server);
-	x = (unsigned char *) &multiverse_server->ipaddr;
-	if (multiverse_debug)
-		fprintf(stderr, "%s: disconnecting from multiverse %s %u.%u.%u.%u/%hu\n",
+	if (multiverse_debug) {
+		if (ssgl_ipaddr_to_str(&multiverse_server->ipaddr,
+					ip_str, sizeof(ip_str)) != 0)
+			strlcpy(ip_str, "(none)", sizeof(ip_str));
+		fprintf(stderr, "%s: disconnecting from multiverse %s %s/%hu\n",
 			logprefix(), multiverse_server->location,
-			x[0], x[1], x[2], x[3], multiverse_server->port);
+			ip_str, multiverse_server->port);
+	}
 
 	/* Tell multiverse reader and writer threads to exit */
 	pthread_mutex_lock(&msi->exit_mutex);
@@ -35543,15 +35548,23 @@ static void servers_changed_cb(__attribute__((unused)) void *cookie)
 			((gameserver[i].server_id != 0 &&
 			  gameserver[i].server_id == multiverse_server->server_id) ||
 			 (gameserver[i].server_id == 0 &&
-			  gameserver[i].ipaddr == multiverse_server->ipaddr))) {
+			  ssgl_ipaddr_equal(&gameserver[i].ipaddr,
+						&multiverse_server->ipaddr)))) {
 			same_as_before = 1;
 			break;
 		}
 		fprintf(stderr, "%s: servers_changed_cb i = %d, new ip/port\n",
 			logprefix(), i);
 		selected_mv = gameserver[i];
-		fprintf(stderr, "%s: connect_to_multiverse, ipaddr=%08x,port=%d\n",
-			logprefix(), selected_mv.ipaddr, ntohs(selected_mv.port));
+		{
+			char ip_str[INET6_ADDRSTRLEN];
+
+			if (ssgl_ipaddr_to_str(&selected_mv.ipaddr,
+						ip_str, sizeof(ip_str)) != 0)
+				strlcpy(ip_str, "(none)", sizeof(ip_str));
+			fprintf(stderr, "%s: connect_to_multiverse, ipaddr=%s,port=%d\n",
+				logprefix(), ip_str, ntohs(selected_mv.port));
+		}
 		found_multiverse_server = 1;
 		break;
 	}

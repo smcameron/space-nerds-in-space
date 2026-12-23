@@ -45,20 +45,35 @@ static void fill_trailing_zeroes(char *buf, int bufsize)
 		memset(&buf[len], 0, bufsize - len);
 }
 
+static int sanitize_ipaddr(struct ssgl_ipaddr *a, int allow_none)
+{
+	if (a->family == SSGL_AF_NONE) {
+		memset(a->addr, 0, sizeof(a->addr));
+		return allow_none ? 0 : -1;
+	}
+	if (!ssgl_ipaddr_is_valid_host(a))
+		return -1;
+	if (a->family == SSGL_AF_IPV4)
+		memset(a->addr + 4, 0, sizeof(a->addr) - 4);
+	return 0;
+}
+
 int ssgl_sanitize_game_server_entry(struct ssgl_game_server *gs)
 {
 	int i;
 
 	if (gs->nipaddrs > SSGL_MAX_IPADDRS)
 		return -1;
-	if (gs->ipaddr != 0 && !ssgl_ipv4_is_valid_host_addr(gs->ipaddr))
+	if (sanitize_ipaddr(&gs->ipaddr, 1) != 0)
+		return -1;
+	if (sanitize_ipaddr(&gs->real_ipaddr, 1) != 0)
 		return -1;
 	for (i = 0; i < gs->nipaddrs; i++) {
-		if (!ssgl_ipv4_is_valid_host_addr(gs->ipaddrs[i]))
+		if (sanitize_ipaddr(&gs->ipaddrs[i], 0) != 0)
 			return -1;
 	}
 	for (i = gs->nipaddrs; i < SSGL_MAX_IPADDRS; i++)
-		gs->ipaddrs[i] = 0;
+		memset(&gs->ipaddrs[i], 0, sizeof(gs->ipaddrs[i]));
 
 	/* Make sure all the strings are null terminated and that the
 	 * characters following the terminating NULL are also zeroed.

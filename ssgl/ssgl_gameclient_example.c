@@ -126,23 +126,26 @@ int main(int argc, char *argv[])
 			"IP addr/port", "Game Type", "Instance/Map", "Server Nickname", "Location", "Protocol");
 		printf("-----------------------------------------------------------------------------------------------------------------------------\n");
 		for (i = 0; i < game_server_count; i++) {
-			unsigned char *x = (unsigned char *) &game_server[i].ipaddr;
-			char ipaddr_and_port[100];
+			char ip_str[INET6_ADDRSTRLEN];
+			char ipaddr_and_port[128];
 			const char *local_tag = "";
+			int is_v6 = (game_server[i].ipaddr.family == SSGL_AF_IPV6);
 
+			if (ssgl_ipaddr_to_str(&game_server[i].ipaddr, ip_str, sizeof(ip_str)) != 0)
+				snprintf(ip_str, sizeof(ip_str), "(none)");
 			if (game_server[i].flags & SSGL_GS_FLAG_SAME_HOST_AS_LOBBY)
 				local_tag = " [local]";
 			if (game_server[i].nipaddrs > 1) {
 				snprintf(ipaddr_and_port, sizeof(ipaddr_and_port),
-					"%hhu.%hhu.%hhu.%hhu/%hu (+%u)%s",
-					x[0], x[1], x[2], x[3],
+					is_v6 ? "[%s]/%hu (+%u)%s" : "%s/%hu (+%u)%s",
+					ip_str,
 					ntohs(game_server[i].port),
 					(unsigned int) (game_server[i].nipaddrs - 1),
 					local_tag);
 			} else {
 				snprintf(ipaddr_and_port, sizeof(ipaddr_and_port),
-					"%hhu.%hhu.%hhu.%hhu/%hu%s",
-					x[0], x[1], x[2], x[3],
+					is_v6 ? "[%s]/%hu%s" : "%s/%hu%s",
+					ip_str,
 					ntohs(game_server[i].port),
 					local_tag);
 			}

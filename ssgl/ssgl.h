@@ -30,6 +30,8 @@ OTHER DEALINGS IN THE SOFTWARE.
 #include <pthread.h>
 #include <stdint.h>
 
+#include "ssgl_addrs.h"
+
 #ifdef __APPLE__
 #define pthread_setname_np(a, b)
 #endif
@@ -41,11 +43,13 @@ OTHER DEALINGS IN THE SOFTWARE.
 #pragma pack(1)
 #define SSGL_LOCATIONSIZE (20)
 #define SSGL_MAX_IPADDRS (16)
+#define SSGL_IPV6_MULTICAST_GROUP "ff02::534e:4953"
 
 #define SSGL_GS_FLAG_SAME_HOST_AS_LOBBY (1u << 0)
 
 struct ssgl_game_server {
-	/* ipaddr, real_ipaddr, ipaddrs[], and port are stored in network byte order.
+	/* ipaddr, real_ipaddr, and ipaddrs[] are wire-portable IPv4/IPv6 addresses;
+	 * port is stored in network byte order.
 	 * ipaddrs[0..nipaddrs-1] lists the addresses advertised by the game server;
 	 * when received from ssgl_server, ipaddrs[] is ranked for the querying client
 	 * and ipaddr mirrors ipaddrs[0]. real_ipaddr is the source address observed
@@ -54,8 +58,8 @@ struct ssgl_game_server {
 	 * in network byte order on the wire and converted to host order by
 	 * ssgl_sanitize_game_server_entry().
 	 */
-	uint32_t ipaddr;
-	uint32_t real_ipaddr;
+	struct ssgl_ipaddr ipaddr;
+	struct ssgl_ipaddr real_ipaddr;
 	uint16_t port;
 	char game_type[15];		/* What kind of game is this? */
 	char game_instance[20];		/* which instance on the server of the game */
@@ -66,7 +70,7 @@ struct ssgl_game_server {
 	uint64_t server_id;		/* opaque non-zero instance ID for deduplication */
 	uint32_t flags;			/* network byte order on wire; host order after sanitize */
 	uint8_t nipaddrs;		/* number of valid entries in ipaddrs[] */
-	uint32_t ipaddrs[SSGL_MAX_IPADDRS]; /* network byte order */
+	struct ssgl_ipaddr ipaddrs[SSGL_MAX_IPADDRS];
 };
 
 struct ssgl_client_filter {
@@ -74,7 +78,7 @@ struct ssgl_client_filter {
 };
 
 struct ssgl_lobby_descriptor {
-	uint32_t ipaddr;
+	struct ssgl_ipaddr ipaddr;
 	uint16_t port;
 	char hostname[32];
 };

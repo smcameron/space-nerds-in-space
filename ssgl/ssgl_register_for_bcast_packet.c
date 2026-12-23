@@ -3,12 +3,16 @@
 #include <unistd.h>
 #include <stdint.h>
 #include <errno.h>
+#include <poll.h>
 #include <pthread.h>
 #include <string.h>
 #include <netdb.h>
 #include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 
 #include "ssgl.h"
+#include "ssgl_addrs.h"
 
 static pthread_t bcast_recv_thread;
 static pthread_t lobby_expiration_thread;
@@ -92,52 +96,142 @@ static void save_payload(struct ssgl_lobby_descriptor *p)
 	pthread_mutex_unlock(&lobbylist_mutex);
 }
 
+static int open_ipv4_bcast_recv_socket(unsigned short udp_port)
+{
+	struct sockaddr_in bcast_addr;
+	int fd, on = 1;
+
+	fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	if (fd < 0) {
+		fprintf(stderr, "broadcast_recv_thread: IPv4 socket() failed: %s\n",
+			strerror(errno));
+		return -1;
+	}
+	memset(&bcast_addr, 0, sizeof(bcast_addr));
+	bcast_addr.sin_family = AF_INET;
+	bcast_addr.sin_addr.s_addr = INADDR_ANY;
+	bcast_addr.sin_port = udp_port;
+	(void) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+	if (bind(fd, (struct sockaddr *) &bcast_addr, sizeof(bcast_addr)) < 0) {
+		fprintf(stderr, "broadcast_recv_thread: bind() IPv4 failed: %s\n",
+			strerror(errno));
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static int open_ipv6_mcast_recv_socket(unsigned short udp_port)
+{
+	struct sockaddr_in6 addr6;
+	struct in6_addr group;
+	struct ifaddrs *ifaddr, *a;
+	int fd, on = 1, joined = 0;
+
+	if (inet_pton(AF_INET6, SSGL_IPV6_MULTICAST_GROUP, &group) != 1)
+		return -1;
+
+	fd = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+	if (fd < 0)
+		return -1;
+
+	(void) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+	(void) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof(on));
+
+	memset(&addr6, 0, sizeof(addr6));
+	addr6.sin6_family = AF_INET6;
+	addr6.sin6_addr = in6addr_any;
+	addr6.sin6_port = udp_port;
+	if (bind(fd, (struct sockaddr *) &addr6, sizeof(addr6)) < 0) {
+		close(fd);
+		return -1;
+	}
+
+	if (getifaddrs(&ifaddr) == 0) {
+		for (a = ifaddr; a; a = a->ifa_next) {
+			struct ipv6_mreq mreq;
+			unsigned int ifindex;
+
+			if (!a->ifa_name || !a->ifa_addr || a->ifa_addr->sa_family != AF_INET6)
+				continue;
+			if (!(a->ifa_flags & IFF_UP) || !(a->ifa_flags & IFF_MULTICAST) ||
+				(a->ifa_flags & IFF_LOOPBACK))
+				continue;
+			ifindex = if_nametoindex(a->ifa_name);
+			if (ifindex == 0)
+				continue;
+			memset(&mreq, 0, sizeof(mreq));
+			mreq.ipv6mr_multiaddr = group;
+			mreq.ipv6mr_interface = ifindex;
+			if (setsockopt(fd, IPPROTO_IPV6, IPV6_JOIN_GROUP,
+					&mreq, sizeof(mreq)) == 0)
+				joined++;
+		}
+		freeifaddrs(ifaddr);
+	}
+	if (joined == 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
 static void *broadcast_recv_thread(__attribute__((unused)) void *arg)
 {
-
-	int rc, bcast, on;
+	int rc, bcast4, mcast6, nfds, i;
+	struct pollfd pfds[2];
 	struct ssgl_lobby_descriptor payload;
-	struct sockaddr_in bcast_addr;
-	struct sockaddr remote_addr;
+	struct sockaddr_storage remote_addr;
 	socklen_t remote_addr_len;
 	unsigned short udp_port;
 
 	udp_port = ssgl_get_gamelobby_port("udp");
+	bcast4 = open_ipv4_bcast_recv_socket(udp_port);
+	mcast6 = open_ipv6_mcast_recv_socket(udp_port);
 
-	/* Make ourselves a UDP datagram socket */
-	bcast = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-	if (bcast < 0) {
-		fprintf(stderr, "broadcast_lobby_info: socket() failed: %s\n", strerror(errno));
-		return NULL;
+	nfds = 0;
+	if (bcast4 >= 0) {
+		pfds[nfds].fd = bcast4;
+		pfds[nfds].events = POLLIN;
+		nfds++;
 	}
-
-	bcast_addr.sin_family = AF_INET;
-	bcast_addr.sin_addr.s_addr = INADDR_ANY;
-	bcast_addr.sin_port = udp_port;
-
-	/* Allow multiple snis_clients on the same host to recieve broadcast packets from ssgl */
-	on = 1;
-	setsockopt(bcast, SOL_SOCKET, SO_REUSEADDR, (const char *) &on, sizeof(on));
-
-	rc = bind(bcast, (struct sockaddr *) &bcast_addr, sizeof(bcast_addr));
-	if (rc < 0) {
-		fprintf(stderr, "bind() bcast_addr failed: %s\n", strerror(errno));
-		return NULL;
+	if (mcast6 >= 0) {
+		pfds[nfds].fd = mcast6;
+		pfds[nfds].events = POLLIN;
+		nfds++;
 	}
+	if (nfds == 0)
+		return NULL;
 
 	do {
-		memset(&payload, 0, sizeof(payload));
-		remote_addr_len = sizeof(remote_addr);
-		rc = recvfrom(bcast, &payload, sizeof(payload), 0, &remote_addr, &remote_addr_len);
+		rc = poll(pfds, (nfds_t) nfds, -1);
 		if (rc < 0) {
-			fprintf(stderr, "recvfrom failed: %s\n", strerror(errno));
-		} else if (rc == (int) sizeof(payload)) {
-			/* fprintf(stderr, "Received broadcast lobby info: addr = %08x, port = %04x\n",
-				ntohl(payload.ipaddr), ntohs(payload.port)); */
-			save_payload(&payload);
+			if (errno == EINTR)
+				continue;
+			fprintf(stderr, "broadcast_recv_thread: poll() failed: %s\n",
+				strerror(errno));
+			break;
+		}
+		for (i = 0; i < nfds; i++) {
+			if (!(pfds[i].revents & POLLIN))
+				continue;
+			memset(&payload, 0, sizeof(payload));
+			remote_addr_len = sizeof(remote_addr);
+			rc = recvfrom(pfds[i].fd, &payload, sizeof(payload), 0,
+					(struct sockaddr *) &remote_addr, &remote_addr_len);
+			if (rc < 0) {
+				fprintf(stderr, "recvfrom failed: %s\n", strerror(errno));
+			} else if (rc == (int) sizeof(payload) &&
+				ssgl_ipaddr_is_valid_host(&payload.ipaddr)) {
+				save_payload(&payload);
+			}
 		}
 	} while (1);
-	close(bcast);
+
+	if (bcast4 >= 0)
+		close(bcast4);
+	if (mcast6 >= 0)
+		close(mcast6);
 	return NULL;
 }
 

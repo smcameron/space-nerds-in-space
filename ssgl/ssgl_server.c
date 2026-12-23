@@ -59,7 +59,8 @@ static time_t expiration[MAX_GAME_SERVERS];
 
 /* lock to protect ngame_servers, ssgl_game_server[] and expiration[] */ 
 static pthread_mutex_t ssgl_mutex = PTHREAD_MUTEX_INITIALIZER;
-static uint32_t bind_ipaddr = 0; /* network byte order; 0 = all interfaces */
+static struct ssgl_ipaddr bind_addr; /* family == SSGL_AF_NONE -> all interfaces */
+static uint32_t bind_scope_id = 0;
 
 static void ssgl_exit(char *reason, int code)
 {
@@ -70,25 +71,29 @@ static void ssgl_exit(char *reason, int code)
 
 static void get_peer_name(int connection, char *buffer, size_t buffersize)
 {
-	struct sockaddr_in peer;
+	struct sockaddr_storage peer;
+	struct ssgl_ipaddr addr;
+	uint16_t port = 0;
 	socklen_t addrlen = sizeof(peer);
 	int rc;
 
 	memset(&peer, 0, sizeof(peer));
-	/* Get the game server's ip addr (don't trust what we were told.) */
-	rc = getpeername(connection, (struct sockaddr * __restrict__) &peer, &addrlen); 
+	/* Get the peer address directly from the socket. */
+	rc = getpeername(connection, (struct sockaddr *) &peer, &addrlen);
 	if (rc != 0) {
 		/* this happens quite a lot, so SSGL_INFO... */
 		ssgl_log(SSGL_INFO, "getpeername failed: %s\n", strerror(errno));
 		snprintf(buffer, buffersize, "(UNKNOWN)");
 		return;
 	}
-	snprintf(buffer, buffersize, "%s:%hu", inet_ntoa(peer.sin_addr), ntohs(peer.sin_port));
+	if (ssgl_ipaddr_from_sockaddr((struct sockaddr *) &peer, &addr, &port, NULL) != 0 ||
+		ssgl_ipaddr_to_hostport(&addr, port, buffer, buffersize) != 0)
+		snprintf(buffer, buffersize, "(UNKNOWN)");
 }
 
 static void log_disconnect(int level, int connection, char *reason)
 {
-	char client_ip[50];
+	char client_ip[INET6_ADDRSTRLEN + 16];
 
 	get_peer_name(connection, client_ip, sizeof(client_ip));
 	ssgl_log(level, "ssgl_server: Disconnecting from %s, reason: %s\n",
@@ -138,26 +143,41 @@ static void fill_trailing_zeroes(char *buf, int bufsize)
 		memset(&buf[len], 0, bufsize - len);
 }
 
+static int sanitize_ipaddr(struct ssgl_ipaddr *a, int allow_none)
+{
+	if (a->family == SSGL_AF_NONE) {
+		memset(a->addr, 0, sizeof(a->addr));
+		return allow_none ? 0 : -1;
+	}
+	if (!ssgl_ipaddr_is_valid_host(a))
+		return -1;
+	if (a->family == SSGL_AF_IPV4)
+		memset(a->addr + 4, 0, sizeof(a->addr) - 4);
+	return 0;
+}
+
 static int sanitize_game_server_entry(struct ssgl_game_server *gs)
 {
 	int i;
 
 	if (gs->nipaddrs > SSGL_MAX_IPADDRS)
 		return -1;
-	if (gs->ipaddr != 0 && !ssgl_ipv4_is_valid_host_addr(gs->ipaddr))
+	if (sanitize_ipaddr(&gs->ipaddr, 1) != 0)
+		return -1;
+	if (sanitize_ipaddr(&gs->real_ipaddr, 1) != 0)
 		return -1;
 	for (i = 0; i < gs->nipaddrs; i++) {
-		if (!ssgl_ipv4_is_valid_host_addr(gs->ipaddrs[i]))
+		if (sanitize_ipaddr(&gs->ipaddrs[i], 0) != 0)
 			return -1;
 	}
 	for (i = gs->nipaddrs; i < SSGL_MAX_IPADDRS; i++)
-		gs->ipaddrs[i] = 0;
+		memset(&gs->ipaddrs[i], 0, sizeof(gs->ipaddrs[i]));
 
-	if (gs->nipaddrs == 0 && gs->ipaddr != 0) {
+	if (gs->nipaddrs == 0 && gs->ipaddr.family != SSGL_AF_NONE) {
 		gs->ipaddrs[0] = gs->ipaddr;
 		gs->nipaddrs = 1;
 	}
-	if (gs->nipaddrs > 0 && gs->ipaddr == 0)
+	if (gs->nipaddrs > 0 && gs->ipaddr.family == SSGL_AF_NONE)
 		gs->ipaddr = gs->ipaddrs[0];
 
 	/* Make sure all the strings are null terminated and that the
@@ -187,7 +207,7 @@ static void update_expiration(int entry)
 struct service_thread_info {
 	int connection;
 	pthread_t thread;
-	struct sockaddr_in remote_addr;
+	struct sockaddr_storage remote_addr;
 	socklen_t remote_addr_len;
 };
 
@@ -196,7 +216,7 @@ static void service_game_server(int connection, struct service_thread_info *thre
 	int rc;
 	int i;
 	struct ssgl_game_server gs;
-	struct ssgl_ipv4_iface local_ifaces[64];
+	struct ssgl_iface local_ifaces[64];
 	int nlocal, same_host;
 	uint32_t flags;
 
@@ -207,23 +227,24 @@ static void service_game_server(int connection, struct service_thread_info *thre
 		return;
 	}
 
-	/* printf("1 gs.game_type = '%s', gs.port = %hu\n",gs.game_type, gs.port); */
 	if (sanitize_game_server_entry(&gs)) {
 		ssgl_log(SSGL_WARN, "Failed to sanitize game server information\n");
 		return;
 	}
 
-	memcpy(&gs.real_ipaddr, &threadinfo->remote_addr.sin_addr, sizeof(gs.real_ipaddr));
-	if (gs.nipaddrs == 0 && ssgl_ipv4_is_valid_host_addr(gs.real_ipaddr)) {
+	if (ssgl_ipaddr_from_sockaddr((struct sockaddr *) &threadinfo->remote_addr,
+					&gs.real_ipaddr, NULL, NULL) != 0)
+		memset(&gs.real_ipaddr, 0, sizeof(gs.real_ipaddr));
+	if (gs.nipaddrs == 0 && ssgl_ipaddr_is_valid_host(&gs.real_ipaddr)) {
 		gs.ipaddrs[0] = gs.real_ipaddr;
 		gs.nipaddrs = 1;
 		gs.ipaddr = gs.real_ipaddr;
 	}
 
-	nlocal = ssgl_get_local_ipv4_ifaces(local_ifaces, 64);
+	nlocal = ssgl_get_local_ifaces(local_ifaces, 64, 1);
 	if (nlocal < 0)
 		nlocal = 0;
-	same_host = ssgl_ipv4_is_local_host_addr(gs.real_ipaddr, local_ifaces, nlocal);
+	same_host = ssgl_ipaddr_is_local_host(&gs.real_ipaddr, local_ifaces, nlocal);
 	flags = ntohl(gs.flags) & ~SSGL_GS_FLAG_SAME_HOST_AS_LOBBY;
 	if (same_host)
 		flags |= SSGL_GS_FLAG_SAME_HOST_AS_LOBBY;
@@ -244,7 +265,7 @@ static void service_game_server(int connection, struct service_thread_info *thre
 				matched = 1;
 		} else if (ogs->server_id == 0 &&
 			ogs->port == gs.port &&
-			ogs->ipaddr == gs.ipaddr &&
+			ssgl_ipaddr_equal(&ogs->ipaddr, &gs.ipaddr) &&
 			memcmp(ogs->game_type, gs.game_type, sizeof(gs.game_type)) == 0 &&
 			memcmp(ogs->game_instance, gs.game_instance, sizeof(gs.game_instance)) == 0 &&
 			memcmp(ogs->server_nickname, gs.server_nickname, sizeof(gs.server_nickname)) == 0 &&
@@ -309,29 +330,38 @@ static void service_game_client(int connection)
 	/* Send the game server directory to the client. */
 	struct ssgl_game_server *directory = NULL;
 	struct ssgl_client_filter filter;
-	struct ssgl_ipv4_iface local_ifaces[64];
-	struct sockaddr_in peer, local;
+	struct ssgl_iface local_ifaces[64];
+	struct sockaddr_storage peer, local;
 	socklen_t peerlen = sizeof(peer), locallen = sizeof(local);
-	uint32_t client_peer_ip = 0, lobby_local_ip = 0, lobby_local_netmask = 0;
+	struct ssgl_ipaddr client_peer_addr, lobby_local_addr, lobby_local_netmask;
 	int nentries, i, rc, be_nentries, nlocal;
 	char client_ip[100];
 
+	memset(&client_peer_addr, 0, sizeof(client_peer_addr));
+	memset(&lobby_local_addr, 0, sizeof(lobby_local_addr));
+	memset(&lobby_local_netmask, 0, sizeof(lobby_local_netmask));
+
 	memset(&peer, 0, sizeof(peer));
-	if (getpeername(connection, (struct sockaddr *) &peer, &peerlen) == 0 &&
-		peer.sin_family == AF_INET)
-		client_peer_ip = peer.sin_addr.s_addr;
+	if (getpeername(connection, (struct sockaddr *) &peer, &peerlen) == 0)
+		(void) ssgl_ipaddr_from_sockaddr((struct sockaddr *) &peer,
+						&client_peer_addr, NULL, NULL);
 
 	memset(&local, 0, sizeof(local));
-	if (getsockname(connection, (struct sockaddr *) &local, &locallen) == 0 &&
-		local.sin_family == AF_INET)
-		lobby_local_ip = local.sin_addr.s_addr;
+	if (getsockname(connection, (struct sockaddr *) &local, &locallen) == 0)
+		(void) ssgl_ipaddr_from_sockaddr((struct sockaddr *) &local,
+						&lobby_local_addr, NULL, NULL);
 
-	if (ssgl_ipv4_is_loopback(lobby_local_ip)) {
-		lobby_local_netmask = htonl(0xff000000u);
+	if (ssgl_ipaddr_is_loopback(&lobby_local_addr)) {
+		if (lobby_local_addr.family == SSGL_AF_IPV4) {
+			ssgl_ipaddr_from_ipv4(&lobby_local_netmask, htonl(0xff000000u));
+		} else if (lobby_local_addr.family == SSGL_AF_IPV6) {
+			lobby_local_netmask.family = SSGL_AF_IPV6;
+			memset(lobby_local_netmask.addr, 0xff, 16);
+		}
 	} else {
-		nlocal = ssgl_get_local_ipv4_ifaces(local_ifaces, 64);
+		nlocal = ssgl_get_local_ifaces(local_ifaces, 64, 1);
 		for (i = 0; i < nlocal; i++) {
-			if (local_ifaces[i].ipaddr == lobby_local_ip) {
+			if (ssgl_ipaddr_equal(&local_ifaces[i].addr, &lobby_local_addr)) {
 				lobby_local_netmask = local_ifaces[i].netmask;
 				break;
 			}
@@ -377,16 +407,16 @@ send_the_data:
 		ssgl_unlock();
 
 		for (i = 0; i < nentries; i++) {
-			uint32_t ranked[SSGL_MAX_IPADDRS];
+			struct ssgl_ipaddr ranked[SSGL_MAX_IPADDRS];
 			int nranked, same_host;
 
 			same_host = (ntohl(directory[i].flags) &
 					SSGL_GS_FLAG_SAME_HOST_AS_LOBBY) != 0;
-			nranked = ssgl_rank_addrs_for_client(ranked, SSGL_MAX_IPADDRS,
+			nranked = ssgl_rank_ipaddrs_for_client(ranked, SSGL_MAX_IPADDRS,
 						directory[i].ipaddrs, directory[i].nipaddrs,
-						directory[i].real_ipaddr, same_host,
-						client_peer_ip, lobby_local_ip,
-						lobby_local_netmask);
+						&directory[i].real_ipaddr, same_host,
+						&client_peer_addr, &lobby_local_addr,
+						&lobby_local_netmask);
 			memset(directory[i].ipaddrs, 0, sizeof(directory[i].ipaddrs));
 			if (nranked > 0) {
 				memcpy(directory[i].ipaddrs, ranked,
@@ -395,7 +425,7 @@ send_the_data:
 				directory[i].ipaddr = ranked[0];
 			} else {
 				directory[i].nipaddrs = 0;
-				directory[i].ipaddr = 0;
+				memset(&directory[i].ipaddr, 0, sizeof(directory[i].ipaddr));
 			}
 		}
 
@@ -467,11 +497,11 @@ out:
 	return 0; /* implicit pthread_exit(); here */
 }
 
-static void service(int connection, struct sockaddr_in remote_addr, socklen_t remote_addr_len)
+static void service(int connection, struct sockaddr_storage remote_addr, socklen_t remote_addr_len)
 {
 	pthread_attr_t attr;
 	int rc;
-	char client_ip[50];
+	char client_ip[INET6_ADDRSTRLEN + 16];
 	struct service_thread_info *threadinfo;
 
 	/* printf("ssgl_server: servicing connection %d\n", connection); */
@@ -525,15 +555,16 @@ struct broadcast_lobby_thread_info {
 #define MAX_BCAST_INTERFACES 64
 
 struct bcast_interface {
-	uint32_t ipaddr;
-	uint32_t broadcast;
+	struct ssgl_ipaddr addr;
+	struct ssgl_ipaddr dest;
+	uint32_t ifindex;
 };
 
 static int broadcast_on_interface(uint32_t ipaddr, uint32_t broadcast,
 				unsigned short udp_port,
 				const struct ssgl_lobby_descriptor *template_payload)
 {
-	struct sockaddr_in bind_addr, bcast_addr;
+	struct sockaddr_in bind_sa, bcast_sa;
 	struct ssgl_lobby_descriptor payload;
 	int bcast, on, rc;
 
@@ -552,26 +583,26 @@ static int broadcast_on_interface(uint32_t ipaddr, uint32_t broadcast,
 		return -1;
 	}
 
-	memset(&bind_addr, 0, sizeof(bind_addr));
-	bind_addr.sin_family = AF_INET;
-	bind_addr.sin_addr.s_addr = ipaddr;
-	bind_addr.sin_port = 0;
-	rc = bind(bcast, (struct sockaddr *) &bind_addr, sizeof(bind_addr));
+	memset(&bind_sa, 0, sizeof(bind_sa));
+	bind_sa.sin_family = AF_INET;
+	bind_sa.sin_addr.s_addr = ipaddr;
+	bind_sa.sin_port = 0;
+	rc = bind(bcast, (struct sockaddr *) &bind_sa, sizeof(bind_sa));
 	if (rc < 0) {
 		ssgl_log(SSGL_WARN, "broadcast_lobby_info: bind() failed: %s\n", strerror(errno));
 		close(bcast);
 		return -1;
 	}
 
-	memset(&bcast_addr, 0, sizeof(bcast_addr));
-	bcast_addr.sin_family = AF_INET;
-	bcast_addr.sin_addr.s_addr = broadcast;
-	bcast_addr.sin_port = udp_port;
+	memset(&bcast_sa, 0, sizeof(bcast_sa));
+	bcast_sa.sin_family = AF_INET;
+	bcast_sa.sin_addr.s_addr = broadcast;
+	bcast_sa.sin_port = udp_port;
 
 	payload = *template_payload;
-	payload.ipaddr = ipaddr;
+	ssgl_ipaddr_from_ipv4(&payload.ipaddr, ipaddr);
 	rc = sendto(bcast, &payload, sizeof(payload), 0,
-			(struct sockaddr *) &bcast_addr, sizeof(bcast_addr));
+			(struct sockaddr *) &bcast_sa, sizeof(bcast_sa));
 	if (rc < 0) {
 		char ip_str[INET_ADDRSTRLEN];
 		char bcast_str[INET_ADDRSTRLEN];
@@ -588,15 +619,75 @@ static int broadcast_on_interface(uint32_t ipaddr, uint32_t broadcast,
 	return 0;
 }
 
+static int multicast_on_interface_v6(const struct ssgl_ipaddr *addr,
+				unsigned int ifindex,
+				const struct in6_addr *mcast_group,
+				unsigned short udp_port,
+				const struct ssgl_lobby_descriptor *template_payload)
+{
+	struct sockaddr_in6 dest_sa;
+	struct ssgl_lobby_descriptor payload;
+	int sock, hops = 1, rc;
+
+	sock = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+	if (sock < 0) {
+		ssgl_log(SSGL_ERROR, "broadcast_lobby_info: IPv6 socket() failed: %s\n",
+			strerror(errno));
+		return -1;
+	}
+
+	rc = setsockopt(sock, IPPROTO_IPV6, IPV6_MULTICAST_IF, &ifindex, sizeof(ifindex));
+	if (rc < 0) {
+		ssgl_log(SSGL_WARN, "broadcast_lobby_info: IPV6_MULTICAST_IF failed: %s\n",
+			strerror(errno));
+		close(sock);
+		return -1;
+	}
+	(void) setsockopt(sock, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &hops, sizeof(hops));
+
+	memset(&dest_sa, 0, sizeof(dest_sa));
+	dest_sa.sin6_family = AF_INET6;
+	dest_sa.sin6_addr = *mcast_group;
+	dest_sa.sin6_port = udp_port;
+	dest_sa.sin6_scope_id = ifindex;
+
+	payload = *template_payload;
+	payload.ipaddr = *addr;
+	rc = sendto(sock, &payload, sizeof(payload), 0,
+			(struct sockaddr *) &dest_sa, sizeof(dest_sa));
+	if (rc < 0) {
+		char ip_str[INET6_ADDRSTRLEN];
+
+		ssgl_ipaddr_to_str(addr, ip_str, sizeof(ip_str));
+		ssgl_log(SSGL_ERROR, "broadcast_lobby_info: IPv6 multicast via %s failed: %s\n",
+			ip_str, strerror(errno));
+		close(sock);
+		return -1;
+	}
+
+	close(sock);
+	return 0;
+}
+
 static void broadcast_lobby_once(unsigned short udp_port,
 				const struct ssgl_lobby_descriptor *template_payload)
 {
 	static struct bcast_interface prev_ifaces[MAX_BCAST_INTERFACES];
 	static int prev_count = -1;
 	struct bcast_interface cur_ifaces[MAX_BCAST_INTERFACES];
+	struct in6_addr mcast_group;
+	struct ssgl_ipaddr mcast_ipaddr;
+	int have_mcast_group = 0;
 	int cur_count = 0;
 	struct ifaddrs *ifaddr, *a;
 	int i, rc;
+
+	memset(&mcast_ipaddr, 0, sizeof(mcast_ipaddr));
+	if (inet_pton(AF_INET6, SSGL_IPV6_MULTICAST_GROUP, &mcast_group) == 1) {
+		mcast_ipaddr.family = SSGL_AF_IPV6;
+		memcpy(mcast_ipaddr.addr, mcast_group.s6_addr, 16);
+		have_mcast_group = 1;
+	}
 
 	rc = getifaddrs(&ifaddr);
 	if (rc < 0) {
@@ -606,55 +697,91 @@ static void broadcast_lobby_once(unsigned short udp_port,
 	}
 
 	for (a = ifaddr; a; a = a->ifa_next) {
-		uint32_t ipaddr, broadcast;
 		int duplicate = 0;
 
-		if (a->ifa_addr == NULL || a->ifa_addr->sa_family != AF_INET)
+		if (a->ifa_addr == NULL)
 			continue;
-		if (!(a->ifa_flags & IFF_UP) || !(a->ifa_flags & IFF_BROADCAST) ||
-			(a->ifa_flags & IFF_LOOPBACK))
-			continue;
-
-		ipaddr = ((struct sockaddr_in *) a->ifa_addr)->sin_addr.s_addr;
-		if (ipaddr == 0)
-			continue;
-		if (bind_ipaddr != 0 && ipaddr != bind_ipaddr)
+		if (!(a->ifa_flags & IFF_UP) || (a->ifa_flags & IFF_LOOPBACK))
 			continue;
 
-		if (a->ifa_broadaddr != NULL && a->ifa_broadaddr->sa_family == AF_INET) {
-			broadcast = ((struct sockaddr_in *) a->ifa_broadaddr)->sin_addr.s_addr;
-		} else if (a->ifa_netmask != NULL && a->ifa_netmask->sa_family == AF_INET) {
-			uint32_t netmask = ((struct sockaddr_in *) a->ifa_netmask)->sin_addr.s_addr;
+		if (a->ifa_addr->sa_family == AF_INET && (a->ifa_flags & IFF_BROADCAST)) {
+			uint32_t ip4, bcast4;
+			struct ssgl_ipaddr addr, dest;
 
-			broadcast = ~netmask | ipaddr;
-		} else {
-			continue;
-		}
-		if (broadcast == 0)
-			continue;
+			ip4 = ((struct sockaddr_in *) a->ifa_addr)->sin_addr.s_addr;
+			if (ip4 == 0)
+				continue;
+			ssgl_ipaddr_from_ipv4(&addr, ip4);
+			if (bind_addr.family != SSGL_AF_NONE && !ssgl_ipaddr_equal(&addr, &bind_addr))
+				continue;
 
-		for (i = 0; i < cur_count; i++) {
-			if (cur_ifaces[i].ipaddr == ipaddr &&
-				cur_ifaces[i].broadcast == broadcast) {
-				duplicate = 1;
-				break;
+			if (a->ifa_broadaddr != NULL && a->ifa_broadaddr->sa_family == AF_INET) {
+				bcast4 = ((struct sockaddr_in *) a->ifa_broadaddr)->sin_addr.s_addr;
+			} else if (a->ifa_netmask != NULL && a->ifa_netmask->sa_family == AF_INET) {
+				uint32_t netmask = ((struct sockaddr_in *) a->ifa_netmask)->sin_addr.s_addr;
+
+				bcast4 = ~netmask | ip4;
+			} else {
+				continue;
 			}
+			if (bcast4 == 0)
+				continue;
+			ssgl_ipaddr_from_ipv4(&dest, bcast4);
+
+			for (i = 0; i < cur_count; i++) {
+				if (ssgl_ipaddr_equal(&cur_ifaces[i].addr, &addr) &&
+					ssgl_ipaddr_equal(&cur_ifaces[i].dest, &dest)) {
+					duplicate = 1;
+					break;
+				}
+			}
+			if (duplicate)
+				continue;
+			if (cur_count >= MAX_BCAST_INTERFACES)
+				break;
+
+			cur_ifaces[cur_count].addr = addr;
+			cur_ifaces[cur_count].dest = dest;
+			cur_ifaces[cur_count].ifindex = 0;
+			cur_count++;
+			broadcast_on_interface(ip4, bcast4, udp_port, template_payload);
+		} else if (have_mcast_group && a->ifa_addr->sa_family == AF_INET6 &&
+				(a->ifa_flags & IFF_MULTICAST) && a->ifa_name != NULL) {
+			struct ssgl_ipaddr addr;
+			unsigned int ifindex;
+
+			if (ssgl_ipaddr_from_sockaddr(a->ifa_addr, &addr, NULL, NULL) != 0)
+				continue;
+			if (!ssgl_ipaddr_is_valid_host(&addr) ||
+				ssgl_ipaddr_is_loopback(&addr) ||
+				ssgl_ipaddr_is_link_local(&addr))
+				continue;
+			if (bind_addr.family != SSGL_AF_NONE && !ssgl_ipaddr_equal(&addr, &bind_addr))
+				continue;
+
+			ifindex = if_nametoindex(a->ifa_name);
+			if (ifindex == 0)
+				continue;
+
+			for (i = 0; i < cur_count; i++) {
+				if (cur_ifaces[i].ifindex == ifindex &&
+					ssgl_ipaddr_equal(&cur_ifaces[i].addr, &addr)) {
+					duplicate = 1;
+					break;
+				}
+			}
+			if (duplicate)
+				continue;
+			if (cur_count >= MAX_BCAST_INTERFACES)
+				break;
+
+			cur_ifaces[cur_count].addr = addr;
+			cur_ifaces[cur_count].dest = mcast_ipaddr;
+			cur_ifaces[cur_count].ifindex = (uint32_t) ifindex;
+			cur_count++;
+			multicast_on_interface_v6(&addr, ifindex, &mcast_group,
+						udp_port, template_payload);
 		}
-		if (duplicate)
-			continue;
-
-		if (cur_count >= MAX_BCAST_INTERFACES) {
-			ssgl_log(SSGL_WARN,
-				"broadcast_lobby_info: reached MAX_BCAST_INTERFACES (%d)\n",
-				MAX_BCAST_INTERFACES);
-			break;
-		}
-
-		cur_ifaces[cur_count].ipaddr = ipaddr;
-		cur_ifaces[cur_count].broadcast = broadcast;
-		cur_count++;
-
-		broadcast_on_interface(ipaddr, broadcast, udp_port, template_payload);
 	}
 	freeifaddrs(ifaddr);
 
@@ -662,16 +789,16 @@ static void broadcast_lobby_once(unsigned short udp_port,
 		memcmp(cur_ifaces, prev_ifaces, sizeof(cur_ifaces[0]) * cur_count) != 0) {
 		if (cur_count == 0) {
 			ssgl_log(SSGL_WARN,
-				"broadcast_lobby_info: no broadcast-capable IPv4 interfaces are up\n");
+				"broadcast_lobby_info: no broadcast/multicast-capable interfaces are up\n");
 		} else {
 			for (i = 0; i < cur_count; i++) {
-				char ip_str[INET_ADDRSTRLEN];
-				char bcast_str[INET_ADDRSTRLEN];
+				char ip_str[INET6_ADDRSTRLEN];
+				char dest_str[INET6_ADDRSTRLEN];
 
-				inet_ntop(AF_INET, &cur_ifaces[i].ipaddr, ip_str, sizeof(ip_str));
-				inet_ntop(AF_INET, &cur_ifaces[i].broadcast, bcast_str, sizeof(bcast_str));
-				ssgl_log(SSGL_INFO, "broadcasting IP addr %s to %s\n",
-					ip_str, bcast_str);
+				ssgl_ipaddr_to_str(&cur_ifaces[i].addr, ip_str, sizeof(ip_str));
+				ssgl_ipaddr_to_str(&cur_ifaces[i].dest, dest_str, sizeof(dest_str));
+				ssgl_log(SSGL_INFO, "announcing lobby IP addr %s to %s\n",
+					ip_str, dest_str);
 			}
 		}
 		memcpy(prev_ifaces, cur_ifaces, sizeof(cur_ifaces[0]) * cur_count);
@@ -726,11 +853,11 @@ static void usage(void)
 
 static int find_ip_address(void)
 {
-	uint32_t ipaddr = 0;
-	char ip_str[INET_ADDRSTRLEN];
+	struct ssgl_ipaddr addr;
+	char ip_str[INET6_ADDRSTRLEN];
 
-	if (ssgl_get_local_ipv4_addrs(&ipaddr, 1) > 0 &&
-		inet_ntop(AF_INET, &ipaddr, ip_str, sizeof(ip_str))) {
+	if (ssgl_get_local_addrs(&addr, 1) > 0 &&
+		ssgl_ipaddr_to_str(&addr, ip_str, sizeof(ip_str)) == 0) {
 		fprintf(stdout, "%s\n", ip_str);
 		return 0;
 	}
@@ -738,13 +865,76 @@ static int find_ip_address(void)
 	return -1;
 }
 
+static int create_listener_socket(unsigned short tcp_port)
+{
+	struct sockaddr_storage ss;
+	socklen_t sslen = 0;
+	int fd, on = 1, v6only;
+
+	if (bind_addr.family != SSGL_AF_NONE) {
+		if (ssgl_ipaddr_to_sockaddr(&bind_addr, ntohs(tcp_port),
+					bind_scope_id, &ss, &sslen) != 0)
+			return -1;
+		fd = socket(ss.ss_family, SOCK_STREAM, IPPROTO_TCP);
+		if (fd < 0)
+			return -1;
+		if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) < 0) {
+			close(fd);
+			return -1;
+		}
+		if (ss.ss_family == AF_INET6) {
+			v6only = 1;
+			(void) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY,
+					&v6only, sizeof(v6only));
+		}
+		if (bind(fd, (struct sockaddr *) &ss, sslen) < 0) {
+			close(fd);
+			return -1;
+		}
+		return fd;
+	}
+
+	/* Default: dual-stack wildcard (:: with IPV6_V6ONLY=0), fallback to IPv4. */
+	fd = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+	if (fd >= 0) {
+		struct sockaddr_in6 sin6;
+
+		v6only = 0;
+		(void) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+		(void) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+		memset(&sin6, 0, sizeof(sin6));
+		sin6.sin6_family = AF_INET6;
+		sin6.sin6_addr = in6addr_any;
+		sin6.sin6_port = tcp_port;
+		if (bind(fd, (struct sockaddr *) &sin6, sizeof(sin6)) == 0)
+			return fd;
+		close(fd);
+	}
+
+	fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (fd < 0)
+		return -1;
+	(void) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+	{
+		struct sockaddr_in sin;
+
+		memset(&sin, 0, sizeof(sin));
+		sin.sin_family = AF_INET;
+		sin.sin_addr.s_addr = INADDR_ANY;
+		sin.sin_port = tcp_port;
+		if (bind(fd, (struct sockaddr *) &sin, sizeof(sin)) < 0) {
+			close(fd);
+			return -1;
+		}
+	}
+	return fd;
+}
+
 int main(int argc, char *argv[])
 {
 	int rendezvous, connection, rc, opt;
-	struct sockaddr_in listen_address;
-	struct sockaddr_in remote_addr;
+	struct sockaddr_storage remote_addr;
 	socklen_t remote_addr_len;
-	int on;
 	const char daemon_failed[] = "daemon(3) failed, exiting.\n";
 	struct broadcast_lobby_thread_info ports;
 	static const struct option long_options[] = {
@@ -757,7 +947,7 @@ int main(int argc, char *argv[])
 	while ((opt = getopt_long(argc, argv, "b:h", long_options, NULL)) != -1) {
 		switch (opt) {
 		case 'b':
-			if (ssgl_resolve_bind_ipv4(optarg, &bind_ipaddr) != 0) {
+			if (ssgl_resolve_bind_addr(optarg, &bind_addr, &bind_scope_id) != 0) {
 				fprintf(stderr, "ssgl_server: invalid bind address or interface '%s'\n",
 					optarg);
 				exit(1);
@@ -798,26 +988,8 @@ int main(int argc, char *argv[])
 	start_game_server_expiration_thread();
 	start_broadcast_lobby_info_thread(&ports);
 
-	/* Make ourselves a socket */
-	rendezvous = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	rendezvous = create_listener_socket(ports.tcp_port);
 	if (rendezvous < 0) {
-		ssgl_log(SSGL_ERROR, "socket() failed: %s\n", strerror(errno));
-		return -1;
-	}
-
-	on = 1;
-	rc = setsockopt(rendezvous, SOL_SOCKET, SO_REUSEADDR, (const char *) &on, sizeof(on));
-	if (rc < 0) {
-		ssgl_log(SSGL_ERROR, "setsockopt() failed: %s\n", strerror(errno));
-		ssgl_exit("setsockopt failed.", 1);
-	}
-
-	/* Bind the socket to the configured address, or any address by default */
-	listen_address.sin_family = AF_INET;
-	listen_address.sin_addr.s_addr = bind_ipaddr ? bind_ipaddr : INADDR_ANY;
-	listen_address.sin_port = ports.tcp_port;
-	rc = bind(rendezvous, (struct sockaddr *) &listen_address, sizeof(listen_address));
-	if (rc < 0) {
 		ssgl_log(SSGL_ERROR, "bind() failed: %s\n", strerror(errno));
 		ssgl_exit("ssgl_server already running?", 1);
 	}
@@ -832,19 +1004,11 @@ int main(int argc, char *argv[])
 
 	while (1) {
 		remote_addr_len = sizeof(remote_addr);
-		/* printf("Accepting connection...\n"); */
 		connection = accept(rendezvous, (struct sockaddr *) &remote_addr, &remote_addr_len);
-		/* printf("accept returned %d\n", connection); */
 		if (connection < 0) {
 			/* handle failed connection... */
 			ssgl_log(SSGL_WARN, "accept() failed: %s\n", strerror(errno));
 			ssgl_sleep(1);
-			continue;
-		}
-		if (remote_addr_len != sizeof(remote_addr)) {
-			ssgl_log(SSGL_WARN, "strange socket address length %d\n", remote_addr_len);
-			shutdown(connection, SHUT_RDWR);
-			close(connection);
 			continue;
 		}
 		service(connection, remote_addr, remote_addr_len);

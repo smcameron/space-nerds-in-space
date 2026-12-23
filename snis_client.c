@@ -511,19 +511,21 @@ static int auto_download_assets = 0;
 static pthread_mutex_t lobby_data_mutex = PTHREAD_MUTEX_INITIALIZER;
 static struct ssgl_game_server lobby_game_server[100];
 static int ngameservers = 0;
-static uint32_t lobby_peer_ip = 0;
+static struct ssgl_ipaddr lobby_peer_addr;
 
 static void record_lobby_peer_ip(int sock)
 {
 #ifndef __EMSCRIPTEN__
-	struct sockaddr_in peer;
+	struct sockaddr_storage peer;
 	socklen_t peerlen = sizeof(peer);
+	struct ssgl_ipaddr addr;
 
 	memset(&peer, 0, sizeof(peer));
 	if (getpeername(sock, (struct sockaddr *) &peer, &peerlen) == 0 &&
-		peer.sin_family == AF_INET) {
+		ssgl_ipaddr_from_sockaddr((struct sockaddr *) &peer,
+					&addr, NULL, NULL) == 0) {
 		pthread_mutex_lock(&lobby_data_mutex);
-		lobby_peer_ip = peer.sin_addr.s_addr;
+		lobby_peer_addr = addr;
 		pthread_mutex_unlock(&lobby_data_mutex);
 	}
 #else
@@ -6812,7 +6814,9 @@ static void show_lobbyscreen(void)
 		selected_protocol_mismatch = 0;
 		pthread_mutex_lock(&lobby_data_mutex);
 		for (i = 0; i < ngameservers; i++) {
-			unsigned char *x = (unsigned char *) &lobby_game_server[i].ipaddr;
+			char ip_str[INET6_ADDRSTRLEN];
+			int is_v6 = (lobby_game_server[i].ipaddr.family == SSGL_AF_IPV6);
+
 			if (lobbylast1clickx > txx(30) && lobbylast1clickx < txx(700) &&
 				lobbylast1clicky > txy(100) + (-0.5 + i) * LINEHEIGHT &&
 				lobbylast1clicky < txy(100) + (0.5 + i) * LINEHEIGHT) {
@@ -6833,19 +6837,24 @@ static void show_lobbyscreen(void)
 				lobby_selected_server = 0;
 			}
 			 
+			if (ssgl_ipaddr_to_str(&lobby_game_server[i].ipaddr,
+						ip_str, sizeof(ip_str)) != 0)
+				strlcpy(ip_str, "0.0.0.0", sizeof(ip_str));
 			if (lobby_game_server[i].nipaddrs > 1) {
-				snprintf(msg, sizeof(msg), "%hhu.%hhu.%hhu.%hhu/%hu (+%u)",
-					x[0], x[1], x[2], x[3],
+				snprintf(msg, sizeof(msg),
+					is_v6 ? "[%s]/%hu (+%u)" : "%s/%hu (+%u)",
+					ip_str,
 					ntohs(lobby_game_server[i].port),
 					(unsigned int) (lobby_game_server[i].nipaddrs - 1));
 			} else {
-				snprintf(msg, sizeof(msg), "%hhu.%hhu.%hhu.%hhu/%hu",
-					x[0], x[1], x[2], x[3],
+				snprintf(msg, sizeof(msg),
+					is_v6 ? "[%s]/%hu" : "%s/%hu",
+					ip_str,
 					ntohs(lobby_game_server[i].port));
 			}
 
-			/* Highlight a bogus 0.0.0.0 server address. */
-			if (x[0] == 0 && x[1] == 0 && x[2] == 0 && x[3] == 0) {
+			/* Highlight a bogus empty server address. */
+			if (lobby_game_server[i].ipaddr.family == SSGL_AF_NONE) {
 				/* Bogus IP addr. Make it blink orange/red */
 				if (timer & 0x04)
 					sng_set_foreground(BLACK);
@@ -10456,12 +10465,12 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 		}
 	} else {
 		struct ssgl_game_server selected;
-		struct ssgl_ipv4_iface client_ifaces[64];
-		uint32_t candidates[SSGL_MAX_IPADDRS + 2];
-		uint32_t peer_ip, connected_ip = 0;
+		struct ssgl_iface client_ifaces[64];
+		struct ssgl_ipaddr candidates[SSGL_MAX_IPADDRS + 2];
+		struct ssgl_ipaddr peer_addr, connected_addr;
 		uint16_t port;
 		int nclient_ifaces, ncandidates, i;
-		char ip_str[INET_ADDRSTRLEN];
+		char ip_str[INET6_ADDRSTRLEN];
 
 		pthread_mutex_lock(&lobby_data_mutex);
 		if (lobby_selected_server < 0 || lobby_selected_server >= ngameservers) {
@@ -10470,32 +10479,33 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 			goto error;
 		}
 		selected = lobby_game_server[lobby_selected_server];
-		peer_ip = lobby_peer_ip;
+		peer_addr = lobby_peer_addr;
 		pthread_mutex_unlock(&lobby_data_mutex);
 
 		port = ntohs(selected.port);
 		snprintf(portstr, sizeof(portstr), "%u", (unsigned int) port);
 
-		nclient_ifaces = ssgl_get_local_ipv4_ifaces(client_ifaces, 64);
+		nclient_ifaces = ssgl_get_local_ifaces(client_ifaces, 64, 0);
 		if (nclient_ifaces < 0)
 			nclient_ifaces = 0;
 
-		ncandidates = ssgl_build_connect_candidates(candidates, ARRAYSIZE(candidates),
+		memset(&connected_addr, 0, sizeof(connected_addr));
+		ncandidates = ssgl_build_connect_ipaddr_candidates(candidates, ARRAYSIZE(candidates),
 					selected.ipaddrs, selected.nipaddrs,
-					selected.ipaddr, selected.real_ipaddr,
+					&selected.ipaddr, &selected.real_ipaddr,
 					(selected.flags & SSGL_GS_FLAG_SAME_HOST_AS_LOBBY) != 0,
-					peer_ip, client_ifaces, nclient_ifaces);
+					&peer_addr, client_ifaces, nclient_ifaces);
 
 		fprintf(stderr, "snis_client: connecting to port %u via candidates:",
 			(unsigned int) port);
 		for (i = 0; i < ncandidates; i++) {
-			inet_ntop(AF_INET, &candidates[i], ip_str, sizeof(ip_str));
+			ssgl_ipaddr_to_str(&candidates[i], ip_str, sizeof(ip_str));
 			fprintf(stderr, "%s%s", i == 0 ? " " : ", ", ip_str);
 		}
 		fprintf(stderr, "\n");
 
-		gameserver_sock = snis_net_connect_ipv4_addrs(candidates, ncandidates, port,
-					&connected_ip, connecting_to_server_msg,
+		gameserver_sock = snis_net_connect_addrs(candidates, ncandidates, port,
+					&connected_addr, connecting_to_server_msg,
 					sizeof(connecting_to_server_msg));
 		if (gameserver_sock < 0 && lobbyhost != NULL && NAT_ghetto_mode) {
 			fprintf(stderr, "Attempting NAT ghetto method via %s/%s ...\n",
@@ -10509,8 +10519,8 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 			fprintf(stderr, "snis_client: connect failed to all candidates\n");
 			goto error;
 		}
-		if (connected_ip) {
-			inet_ntop(AF_INET, &connected_ip, ip_str, sizeof(ip_str));
+		if (connected_addr.family != SSGL_AF_NONE) {
+			ssgl_ipaddr_to_str(&connected_addr, ip_str, sizeof(ip_str));
 			fprintf(stderr, "snis_client: connected to %s/%u\n",
 				ip_str, (unsigned int) port);
 		}
@@ -29206,16 +29216,25 @@ static void setup_screen_parameters(SDL_Window *window)
 	sng_set_screen_size(real_screen_width, real_screen_height);
 }
 
+static struct ssgl_lobby_descriptor cached_lobbylist[256];
+static int cached_nlobbies = 0;
+
 static void lobby_chosen(void *x)
 {
-	uint32_t ipaddr = (uint32_t) (intptr_t) x;
-	char msg[100];
+	int idx = (int) (intptr_t) x;
+	char msg[INET6_ADDRSTRLEN + 8];
+	struct ssgl_ipaddr addr;
 
-	snprintf(msg, sizeof(msg), "%d.%d.%d.%d",
-		(ntohl(ipaddr) & 0xff000000) >> 24,
-		(ntohl(ipaddr) & 0x00ff0000) >> 16,
-		(ntohl(ipaddr) & 0x0000ff00) >> 8,
-		(ntohl(ipaddr) & 0x000000ff));
+	pthread_mutex_lock(&lobby_data_mutex);
+	if (idx < 0 || idx >= cached_nlobbies) {
+		pthread_mutex_unlock(&lobby_data_mutex);
+		return;
+	}
+	addr = cached_lobbylist[idx].ipaddr;
+	pthread_mutex_unlock(&lobby_data_mutex);
+
+	if (ssgl_ipaddr_to_str(&addr, msg, sizeof(msg)) != 0)
+		return;
 	snis_text_input_box_set_contents(net_setup_ui.lobbyservername, msg);
 	connect_to_lobby_button_pressed(NULL);
 }
@@ -29225,14 +29244,17 @@ static void lobby_list_change_notification(struct ssgl_lobby_descriptor *list, i
 {
 	int i;
 	char msg[255];
-	struct ssgl_lobby_descriptor lobbylist[256] = { { 0 } };
+	char hp[INET6_ADDRSTRLEN + 16];
 	struct pull_down_menu *newmenu;
 	int nlobbies = 0;
 
 	/* Make a local copy of the list */
-	if ((size_t) nitems >= ARRAYSIZE(lobbylist))
-		nitems = ARRAYSIZE(lobbylist);
-	memcpy(lobbylist, list, sizeof(lobbylist[0]) * nitems);
+	if ((size_t) nitems >= ARRAYSIZE(cached_lobbylist))
+		nitems = ARRAYSIZE(cached_lobbylist);
+	pthread_mutex_lock(&lobby_data_mutex);
+	if (nitems > 0)
+		memcpy(cached_lobbylist, list, sizeof(cached_lobbylist[0]) * nitems);
+	cached_nlobbies = nitems;
 	nlobbies = nitems;
 
 	/* Copy the lobby info to a new pull down menu */
@@ -29240,16 +29262,15 @@ static void lobby_list_change_notification(struct ssgl_lobby_descriptor *list, i
 	pull_down_menu_set_color(newmenu, UI_COLOR(network_setup_active));
 	pull_down_menu_add_column(newmenu, "SELECT LOBBY");
 	for (i = 0; i < nlobbies; i++) {
-		snprintf(msg, sizeof(msg), "%d.%d.%d.%d:%d %s",
-			(ntohl(lobbylist[i].ipaddr) & 0xff000000) >> 24,
-			(ntohl(lobbylist[i].ipaddr) & 0x00ff0000) >> 16,
-			(ntohl(lobbylist[i].ipaddr) & 0x0000ff00) >> 8,
-			(ntohl(lobbylist[i].ipaddr) & 0x000000ff),
-			ntohs(lobbylist[i].port),
-			lobbylist[i].hostname);
+		if (ssgl_ipaddr_to_hostport(&cached_lobbylist[i].ipaddr,
+					ntohs(cached_lobbylist[i].port),
+					hp, sizeof(hp)) != 0)
+			continue;
+		snprintf(msg, sizeof(msg), "%s %s", hp, cached_lobbylist[i].hostname);
 		pull_down_menu_add_row(newmenu, "SELECT LOBBY", msg, lobby_chosen,
-					(void *) (intptr_t) lobbylist[i].ipaddr);
+					(void *) (intptr_t) i);
 	}
+	pthread_mutex_unlock(&lobby_data_mutex);
 
 	/* Swap in the new network setup menu */
 	pull_down_menu_copy(net_setup_ui.menu, newmenu);

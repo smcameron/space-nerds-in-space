@@ -54,10 +54,11 @@ int server_tracker_get_server_list(struct server_tracker *st,
 int server_tracker_get_multiverse_list(struct server_tracker *st,
 					struct ssgl_game_server **server_list, int *nservers);
 
-/* server_tracker_get_lobby_peer_ip returns the IPv4 address (network byte
- * order) of the lobby server connection, or 0 if not connected.
+/* server_tracker_get_lobby_peer_addr copies the address of the lobby server
+ * connection into *out. Returns 0 on success, -1 if not connected.
  */
-uint32_t server_tracker_get_lobby_peer_ip(struct server_tracker *st);
+int server_tracker_get_lobby_peer_addr(struct server_tracker *st,
+					struct ssgl_ipaddr *out);
 
 /* server_tracker_stop stops the server tracker thread */
 int server_tracker_stop(struct server_tracker *st);

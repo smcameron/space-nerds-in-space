@@ -41,7 +41,7 @@ struct server_tracker {
 	char *lobbyhost;
 	pthread_t thread;
 	int sock;
-	uint32_t lobby_peer_ip;
+	struct ssgl_ipaddr lobby_peer_addr;
 	int time_to_quit;
 	pthread_mutex_t mutex;
 	struct ssgl_game_server *game_server;
@@ -69,9 +69,12 @@ static void print_game_servers(struct ssgl_game_server *game_server, int game_se
 		"Game Type", "Instance/Map", "Server Nickname", "Location");
 	printf("---------------------------------------------------------------------\n");
 	for (i = 0; i < game_server_count; i++) {
-		unsigned char *x = (unsigned char *) &game_server[i].ipaddr;
-		printf("%d.%d.%d.%d/%d %15s %20s %15s %20s\n",
-			x[0], x[1], x[2], x[3],
+		char ip_str[INET6_ADDRSTRLEN];
+
+		if (ssgl_ipaddr_to_str(&game_server[i].ipaddr, ip_str, sizeof(ip_str)) != 0)
+			snprintf(ip_str, sizeof(ip_str), "(none)");
+		printf("%s/%d %15s %20s %15s %20s\n",
+			ip_str,
 			ntohs(game_server[i].port),
 			game_server[i].game_type,
 			game_server[i].game_instance,
@@ -136,14 +139,16 @@ static void *server_tracker_thread(void *tracker_info)
 		return NULL;
 	}
 	{
-		struct sockaddr_in peer;
+		struct sockaddr_storage peer;
 		socklen_t peerlen = sizeof(peer);
+		struct ssgl_ipaddr addr;
 
 		memset(&peer, 0, sizeof(peer));
 		if (getpeername(st->sock, (struct sockaddr *) &peer, &peerlen) == 0 &&
-			peer.sin_family == AF_INET) {
+			ssgl_ipaddr_from_sockaddr((struct sockaddr *) &peer,
+						&addr, NULL, NULL) == 0) {
 			pthread_mutex_lock(&st->mutex);
-			st->lobby_peer_ip = peer.sin_addr.s_addr;
+			st->lobby_peer_addr = addr;
 			pthread_mutex_unlock(&st->mutex);
 		}
 	}
@@ -255,15 +260,21 @@ int server_tracker_get_multiverse_list(struct server_tracker *st,
 	return 0;
 }
 
-uint32_t server_tracker_get_lobby_peer_ip(struct server_tracker *st)
+int server_tracker_get_lobby_peer_addr(struct server_tracker *st,
+					struct ssgl_ipaddr *out)
 {
-	uint32_t ip;
+	int rc = -1;
 
-	if (!st)
-		return 0;
+	if (!st || !out)
+		return -1;
 	pthread_mutex_lock(&st->mutex);
-	ip = st->lobby_peer_ip;
+	if (st->lobby_peer_addr.family != SSGL_AF_NONE) {
+		*out = st->lobby_peer_addr;
+		rc = 0;
+	} else {
+		memset(out, 0, sizeof(*out));
+	}
 	pthread_mutex_unlock(&st->mutex);
-	return ip;
+	return rc;
 }
 

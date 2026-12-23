@@ -140,7 +140,7 @@ ssgl_connect_to_lobby.o:	ssgl_connect_to_lobby.c ssgl.h ssgl_protocol_id.h
 ssgl_string.o:	ssgl_string.c ssgl_string.h Makefile
 	$(Q)$(COMPILE)
 
-ssgl_register_for_bcast_packet.o: ssgl_register_for_bcast_packet.c ssgl.h
+ssgl_register_for_bcast_packet.o: ssgl_register_for_bcast_packet.c ssgl.h ssgl_addrs.h
 	$(Q)$(COMPILE)
 
 ssgl_server.o:	ssgl_server.c ssgl.h ssgl_addrs.h ssgl_protocol_id.h ssgl_sanitize.h ${SERVEROBJS}
@@ -149,7 +149,7 @@ ssgl_server.o:	ssgl_server.c ssgl.h ssgl_addrs.h ssgl_protocol_id.h ssgl_sanitiz
 ssgl_server:	ssgl_server.o
 	$(Q)$(LINKSERVER)
 
-ssgl_gameclient_example.o:	ssgl_gameclient_example.c ssgl.h
+ssgl_gameclient_example.o:	ssgl_gameclient_example.c ssgl.h ssgl_addrs.h
 	$(Q)$(COMPILE)
 
 ssgl_gameserver_example.o:	ssgl_gameserver_example.c ssgl.h libssglclient.a
