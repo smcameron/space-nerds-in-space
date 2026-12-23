@@ -6587,14 +6587,33 @@ static void show_introscreen(void)
 	sng_abs_xy_draw_string("Copyright (C) 2010 Stephen M. Cameron", NANO_FONT, txx(255), txy(550));
 }
 
-static int lobbylast1clickx = -1;
-static int lobbylast1clicky = -1;
+#define LOBBY_ROW_X 25
+#define LOBBY_ROW_WIDTH 750
+#define LOBBY_ROW_Y0 108
+#define LOBBY_ROW_HEIGHT 26
+#define LOBBY_ROW_PITCH 32
+#define LOBBY_COL_ADDR_X 35
+#define LOBBY_COL_INSTANCE_X 375
+#define LOBBY_COL_PROTO_X 505
+#define LOBBY_COL_LOC_X 595
+#define LOBBY_COL_CONNS_X 710
+#define LOBBY_BOTTOM_BTN_Y 520
+
 static int lobby_selected_server = -1;
 
 static void lobby_connect_to_server_button_pressed(__attribute__((unused)) void *unused)
 {
+	int can_connect = 0;
+
 	printf("lobby connect to server button pressed\n");
-	if (lobby_selected_server != -1) {
+	pthread_mutex_lock(&lobby_data_mutex);
+	if (lobby_selected_server >= 0 && lobby_selected_server < ngameservers &&
+		strncmp(lobby_game_server[lobby_selected_server].protocol_version,
+			SNIS_PROTOCOL_VERSION,
+			sizeof(lobby_game_server[lobby_selected_server].protocol_version)) == 0)
+		can_connect = 1;
+	pthread_mutex_unlock(&lobby_data_mutex);
+	if (can_connect) {
 		displaymode = DISPLAYMODE_CONNECTING;
 		enforce_solarsystem = 1;
 	}
@@ -6604,12 +6623,44 @@ static void lobby_cancel_button_pressed(__attribute__((unused)) void *unused)
 {
 	printf("lobby cancel button pressed\n");
 	displaymode = DISPLAYMODE_NETWORK_SETUP;
+	pthread_mutex_lock(&lobby_data_mutex);
 	lobby_selected_server = -1;
+	lobby_ui.page_offset = 0;
+	pthread_mutex_unlock(&lobby_data_mutex);
 	lobby_count = 0;
 	if (lobby_socket >= 0) {
 		snis_net_close(lobby_socket);
 		lobby_socket = -1;
 	}
+}
+
+static void lobby_server_row_button_pressed(void *cookie)
+{
+	int slot = *(int *) cookie;
+	int idx;
+
+	pthread_mutex_lock(&lobby_data_mutex);
+	idx = lobby_ui.page_offset + slot;
+	if (idx >= 0 && idx < ngameservers)
+		lobby_selected_server = idx;
+	pthread_mutex_unlock(&lobby_data_mutex);
+}
+
+static void lobby_prev_page_button_pressed(__attribute__((unused)) void *unused)
+{
+	pthread_mutex_lock(&lobby_data_mutex);
+	lobby_ui.page_offset -= LOBBY_MAX_VISIBLE_SERVERS;
+	if (lobby_ui.page_offset < 0)
+		lobby_ui.page_offset = 0;
+	pthread_mutex_unlock(&lobby_data_mutex);
+}
+
+static void lobby_next_page_button_pressed(__attribute__((unused)) void *unused)
+{
+	pthread_mutex_lock(&lobby_data_mutex);
+	if (lobby_ui.page_offset + LOBBY_MAX_VISIBLE_SERVERS < ngameservers)
+		lobby_ui.page_offset += LOBBY_MAX_VISIBLE_SERVERS;
+	pthread_mutex_unlock(&lobby_data_mutex);
 }
 
 /* lobby_data_mutex should be held. */
@@ -6705,6 +6756,7 @@ static void we_lost_snis_server(void)
 	}
 	connected_to_gameserver = 0;
 	lobby_selected_server = -1;
+	lobby_ui.page_offset = 0;
 	quickstartmode = 0;
 	delete_all_objects();
 	clear_damcon_pool();
@@ -6717,18 +6769,30 @@ static void we_lost_snis_server(void)
 	synchronous_update_lobby_info(); /* lobby info might be old, so let's update it. */
 }
 
+static void lobby_hide_server_list_widgets(void)
+{
+	int r;
+
+	for (r = 0; r < LOBBY_MAX_VISIBLE_SERVERS; r++)
+		ui_hide_widget(lobby_ui.lobby_server_button[r]);
+	ui_hide_widget(lobby_ui.lobby_prev_page_button);
+	ui_hide_widget(lobby_ui.lobby_next_page_button);
+	ui_hide_widget(lobby_ui.lobby_connect_to_server_button);
+}
+
+#define LINEHEIGHT 30
+
 static void show_lobbyscreen(void)
 {
 	char msg[100];
-	int i, protocol_mismatch;
-	int selected_protocol_mismatch;
-#define STARTLINE 100
-#define LINEHEIGHT 30
+	int r, protocol_mismatch;
+	int selected_protocol_mismatch = 0;
 
 	show_rotating_wombat();
 	show_common_screen("");
 	sng_set_foreground(UI_COLOR(lobby_connecting));
 	if (lobby_socket == -1 && switched_server2 == -1) {
+		lobby_hide_server_list_widgets();
 		sng_set_foreground(WHITE);
 		sng_abs_xy_draw_string("SPACE NERDS IN SPACE", BIG_FONT, txx(20), txy(200));
 		sng_abs_xy_draw_string("COPYRIGHT (C) 2020 STEPHEN M. CAMERON, ET AL.", PICO_FONT,
@@ -6744,6 +6808,8 @@ static void show_lobbyscreen(void)
 		sng_abs_xy_draw_string(lobbyerror, NANO_FONT, txx(100), txy(430));
 		sng_set_foreground(WHITE);
 	} else {
+		struct ssgl_game_server visible_servers[LOBBY_MAX_VISIBLE_SERVERS];
+		int total_servers, page_offset, selected, nvisible;
 
 		/* Switch server rigamarole */
 		if (lobby_selected_server == -1) {
@@ -6784,110 +6850,153 @@ static void show_lobbyscreen(void)
 				return;
 		}
 
-		if (lobby_selected_server != -1 && quickstartmode) {
+		pthread_mutex_lock(&lobby_data_mutex);
+		if (lobby_selected_server >= ngameservers)
+			lobby_selected_server = -1;
+		if (quickstartmode && ngameservers > 0 && lobby_selected_server == -1)
+			lobby_selected_server = 0;
+		if (ngameservers <= 0 || lobby_ui.page_offset < 0) {
+			lobby_ui.page_offset = 0;
+		} else {
+			while (lobby_ui.page_offset >= ngameservers &&
+				lobby_ui.page_offset >= LOBBY_MAX_VISIBLE_SERVERS)
+				lobby_ui.page_offset -= LOBBY_MAX_VISIBLE_SERVERS;
+		}
+		total_servers = ngameservers;
+		page_offset = lobby_ui.page_offset;
+		selected = lobby_selected_server;
+		nvisible = total_servers - page_offset;
+		if (nvisible > LOBBY_MAX_VISIBLE_SERVERS)
+			nvisible = LOBBY_MAX_VISIBLE_SERVERS;
+		if (nvisible < 0)
+			nvisible = 0;
+		for (r = 0; r < nvisible; r++)
+			visible_servers[r] = lobby_game_server[page_offset + r];
+		if (selected >= 0 && selected < total_servers)
+			selected_protocol_mismatch =
+				strncmp(lobby_game_server[selected].protocol_version,
+					SNIS_PROTOCOL_VERSION,
+					sizeof(lobby_game_server[selected].protocol_version)) != 0;
+		pthread_mutex_unlock(&lobby_data_mutex);
+
+		if (quickstartmode && selected != -1) {
 			displaymode = DISPLAYMODE_CONNECTING;
 			return;
 		}
 
-		lobby_selected_server = -1;
-		sng_center_xy_draw_string("SPACE NERDS IN SPACE LOBBY", TINY_FONT, txx(400), LINEHEIGHT);
-		sng_center_xy_draw_string("SELECT A SERVER", NANO_FONT, txx(400), LINEHEIGHT * 2);
+		sng_center_xy_draw_string("SPACE NERDS IN SPACE LOBBY", TINY_FONT, txx(400), txy(25));
+		sng_center_xy_draw_string("SELECT A SERVER", NANO_FONT, txx(400), txy(48));
 		snprintf(msg, sizeof(msg), "CLIENT PROTOCOL VERSION IS %s", SNIS_PROTOCOL_VERSION);
-		sng_center_xy_draw_string(msg, NANO_FONT, txx(400), LINEHEIGHT * 3);
+		sng_center_xy_draw_string(msg, NANO_FONT, txx(400), txy(66));
 
 		/* Draw column headings */
-		i = -1;
 		sng_set_foreground(UI_COLOR(lobby_server_heading));
-		snprintf(msg, sizeof(msg), "IP ADDRESS/PORT");
-		sng_abs_xy_draw_string(msg, NANO_FONT, txx(30), txy(100) + i * LINEHEIGHT);
-		snprintf(msg, sizeof(msg), "GAME INSTANCE");
-		sng_abs_xy_draw_string(msg, NANO_FONT, txx(250), txy(100) + i * LINEHEIGHT);
-		snprintf(msg, sizeof(msg), "PROTOCOL");
-		sng_abs_xy_draw_string(msg, NANO_FONT, txx(350), txy(100) + i * LINEHEIGHT);
-		snprintf(msg, sizeof(msg), "LOCATION");
-		sng_abs_xy_draw_string(msg, NANO_FONT, txx(450), txy(100) + i * LINEHEIGHT);
-		snprintf(msg, sizeof(msg), "CONNECTIONS");
-		sng_abs_xy_draw_string(msg, NANO_FONT, txx(550), txy(100) + i * LINEHEIGHT);
+		sng_abs_xy_draw_string("IP ADDRESS/PORT", NANO_FONT, txx(LOBBY_COL_ADDR_X), txy(96));
+		sng_abs_xy_draw_string("GAME INSTANCE", NANO_FONT, txx(LOBBY_COL_INSTANCE_X), txy(96));
+		sng_abs_xy_draw_string("PROTOCOL", NANO_FONT, txx(LOBBY_COL_PROTO_X), txy(96));
+		sng_abs_xy_draw_string("LOCATION", NANO_FONT, txx(LOBBY_COL_LOC_X), txy(96));
+		sng_abs_xy_draw_string("CONNS", NANO_FONT, txx(LOBBY_COL_CONNS_X), txy(96));
 
-		/* Draw server info */
-		sng_set_foreground(UI_COLOR(lobby_connecting));
-		selected_protocol_mismatch = 0;
-		pthread_mutex_lock(&lobby_data_mutex);
-		for (i = 0; i < ngameservers; i++) {
+		/* Draw server rows backed by snis_button widgets */
+		for (r = 0; r < LOBBY_MAX_VISIBLE_SERVERS; r++) {
+			struct ssgl_game_server *gs;
 			char ip_str[INET6_ADDRSTRLEN];
-			int is_v6 = (lobby_game_server[i].ipaddr.family == SSGL_AF_IPV6);
+			int idx, is_selected, row_color, row_y, text_y, is_v6;
 
-			if (lobbylast1clickx > txx(30) && lobbylast1clickx < txx(700) &&
-				lobbylast1clicky > txy(100) + (-0.5 + i) * LINEHEIGHT &&
-				lobbylast1clicky < txy(100) + (0.5 + i) * LINEHEIGHT) {
-				lobby_selected_server = i;
-				sng_set_foreground(UI_COLOR(lobby_selected_server));
-				snis_draw_rectangle(0, txx(25), txy(100) + (-0.5 + i) * LINEHEIGHT,
-					txx(600), LINEHEIGHT);
-				struct ui_element *e =
-					widget_to_ui_element(uiobjs, lobby_ui.lobby_connect_to_server_button);
-				if (e)
-					ui_element_update_position_offset(e,
-						txx(650), (int) (txy(100) + (-0.5 + i) * LINEHEIGHT));
-				ui_unhide_widget(lobby_ui.lobby_connect_to_server_button);
-			} else
-				sng_set_foreground(UI_COLOR(lobby_connecting));
-
-			if (quickstartmode) {
-				lobby_selected_server = 0;
+			if (r >= nvisible) {
+				ui_hide_widget(lobby_ui.lobby_server_button[r]);
+				continue;
 			}
-			 
-			if (ssgl_ipaddr_to_str(&lobby_game_server[i].ipaddr,
-						ip_str, sizeof(ip_str)) != 0)
+			gs = &visible_servers[r];
+			idx = page_offset + r;
+			is_selected = (idx == selected);
+			row_color = is_selected ?
+				UI_COLOR(lobby_selected_server) : UI_COLOR(lobby_connecting);
+			row_y = txy(LOBBY_ROW_Y0 + r * LOBBY_ROW_PITCH);
+			text_y = row_y + (int) (txy(LOBBY_ROW_HEIGHT) / 1.7);
+			is_v6 = (gs->ipaddr.family == SSGL_AF_IPV6);
+
+			ui_unhide_widget(lobby_ui.lobby_server_button[r]);
+			snis_button_set_color(lobby_ui.lobby_server_button[r], row_color);
+
+			if (ssgl_ipaddr_to_str(&gs->ipaddr, ip_str, sizeof(ip_str)) != 0)
 				strlcpy(ip_str, "0.0.0.0", sizeof(ip_str));
-			if (lobby_game_server[i].nipaddrs > 1) {
+			if (gs->nipaddrs > 1) {
 				snprintf(msg, sizeof(msg),
 					is_v6 ? "[%s]/%hu (+%u)" : "%s/%hu (+%u)",
-					ip_str,
-					ntohs(lobby_game_server[i].port),
-					(unsigned int) (lobby_game_server[i].nipaddrs - 1));
+					ip_str, ntohs(gs->port),
+					(unsigned int) (gs->nipaddrs - 1));
 			} else {
 				snprintf(msg, sizeof(msg),
 					is_v6 ? "[%s]/%hu" : "%s/%hu",
-					ip_str,
-					ntohs(lobby_game_server[i].port));
+					ip_str, ntohs(gs->port));
 			}
 
 			/* Highlight a bogus empty server address. */
-			if (lobby_game_server[i].ipaddr.family == SSGL_AF_NONE) {
-				/* Bogus IP addr. Make it blink orange/red */
+			if (gs->ipaddr.family == SSGL_AF_NONE) {
 				if (timer & 0x04)
 					sng_set_foreground(BLACK);
 				else
 					sng_set_foreground(ORANGERED);
 			} else {
-				sng_set_foreground(UI_COLOR(lobby_connecting));
+				sng_set_foreground(row_color);
 			}
 
-			sng_abs_xy_draw_string(msg, NANO_FONT, txx(30), txy(100) + i * LINEHEIGHT);
-			snprintf(msg, sizeof(msg), "%s", lobby_game_server[i].game_instance);
-			sng_abs_xy_draw_string(msg, NANO_FONT, txx(250), txy(100) + i * LINEHEIGHT);
-			protocol_mismatch = strncmp(lobby_game_server[i].protocol_version, SNIS_PROTOCOL_VERSION,
-							sizeof(lobby_game_server[i].protocol_version)) != 0;
-			if (protocol_mismatch && lobby_selected_server == i)
-				selected_protocol_mismatch = 1;
+			sng_abs_xy_draw_string(msg, NANO_FONT, txx(LOBBY_COL_ADDR_X), text_y);
+			sng_set_foreground(row_color);
+			snprintf(msg, sizeof(msg), "%s", gs->game_instance);
+			sng_abs_xy_draw_string(msg, NANO_FONT, txx(LOBBY_COL_INSTANCE_X), text_y);
+			protocol_mismatch = strncmp(gs->protocol_version, SNIS_PROTOCOL_VERSION,
+							sizeof(gs->protocol_version)) != 0;
 			if (timer & 0x04 || !protocol_mismatch) {
 				if (protocol_mismatch)
 					sng_set_foreground(ORANGERED);
-				snprintf(msg, sizeof(msg), "%s", lobby_game_server[i].protocol_version);
-				sng_abs_xy_draw_string(msg, NANO_FONT, txx(350), txy(100) + i * LINEHEIGHT);
+				snprintf(msg, sizeof(msg), "%s", gs->protocol_version);
+				sng_abs_xy_draw_string(msg, NANO_FONT, txx(LOBBY_COL_PROTO_X), text_y);
 			}
-			sng_set_foreground(UI_COLOR(lobby_connecting));
-			snprintf(msg, sizeof(msg), "%s", lobby_game_server[i].location);
-			sng_abs_xy_draw_string(msg, NANO_FONT, txx(450), txy(100) + i * LINEHEIGHT);
-			snprintf(msg, sizeof(msg), "%d", lobby_game_server[i].nconnections);
-			sng_abs_xy_draw_string(msg, NANO_FONT, txx(550), txy(100) + i * LINEHEIGHT);
+			sng_set_foreground(row_color);
+			snprintf(msg, sizeof(msg), "%s", gs->location);
+			sng_abs_xy_draw_string(msg, NANO_FONT, txx(LOBBY_COL_LOC_X), text_y);
+			snprintf(msg, sizeof(msg), "%d", gs->nconnections);
+			sng_abs_xy_draw_string(msg, NANO_FONT, txx(LOBBY_COL_CONNS_X), text_y);
 		}
-		pthread_mutex_unlock(&lobby_data_mutex);
-		if (lobby_selected_server != -1 && !selected_protocol_mismatch)
-			snis_button_set_color(lobby_ui.lobby_connect_to_server_button, UI_COLOR(lobby_connect_ok));
-		else
+
+		if (total_servers > LOBBY_MAX_VISIBLE_SERVERS) {
+			int current_page = page_offset / LOBBY_MAX_VISIBLE_SERVERS + 1;
+			int total_pages = (total_servers + LOBBY_MAX_VISIBLE_SERVERS - 1) /
+						LOBBY_MAX_VISIBLE_SERVERS;
+
+			ui_unhide_widget(lobby_ui.lobby_prev_page_button);
+			ui_unhide_widget(lobby_ui.lobby_next_page_button);
+			if (page_offset > 0)
+				snis_button_enable(lobby_ui.lobby_prev_page_button);
+			else
+				snis_button_disable(lobby_ui.lobby_prev_page_button);
+			if (page_offset + LOBBY_MAX_VISIBLE_SERVERS < total_servers)
+				snis_button_enable(lobby_ui.lobby_next_page_button);
+			else
+				snis_button_disable(lobby_ui.lobby_next_page_button);
+			sng_set_foreground(UI_COLOR(lobby_server_heading));
+			snprintf(msg, sizeof(msg), "PAGE %d / %d", current_page, total_pages);
+			sng_abs_xy_draw_string(msg, NANO_FONT, txx(180), txy(LOBBY_BOTTOM_BTN_Y + 16));
+		} else {
+			ui_hide_widget(lobby_ui.lobby_prev_page_button);
+			ui_hide_widget(lobby_ui.lobby_next_page_button);
+		}
+
+		if (selected != -1 && !selected_protocol_mismatch) {
+			ui_unhide_widget(lobby_ui.lobby_connect_to_server_button);
+			snis_button_enable(lobby_ui.lobby_connect_to_server_button);
+			snis_button_set_color(lobby_ui.lobby_connect_to_server_button,
+						UI_COLOR(lobby_connect_ok));
+		} else if (selected != -1 && selected_protocol_mismatch) {
+			ui_unhide_widget(lobby_ui.lobby_connect_to_server_button);
+			snis_button_disable(lobby_ui.lobby_connect_to_server_button);
+			snis_button_set_color(lobby_ui.lobby_connect_to_server_button,
+						UI_COLOR(lobby_connect_not_ok));
+		} else {
 			ui_hide_widget(lobby_ui.lobby_connect_to_server_button);
+		}
 	}
 }
 
@@ -15048,20 +15157,66 @@ static void ui_add_text_input_box(struct snis_text_input_box *t, int active_disp
 
 static void init_lobby_ui(void)
 {
-	lobby_ui.lobby_cancel_button = snis_button_init(txx(650), txy(520), -1, -1,
+	int r;
+
+	lobby_ui.page_offset = 0;
+	lobby_ui.lobby_cancel_button = snis_button_init(txx(650), txy(LOBBY_BOTTOM_BTN_Y), -1, -1,
 			"CANCEL", UI_COLOR(lobby_cancel), NANO_FONT, lobby_cancel_button_pressed, NULL);
 	snis_button_set_hover_color(lobby_ui.lobby_cancel_button, UI_COLOR(lobby_hover_color));
-	lobby_ui.lobby_connect_to_server_button = snis_button_init(0, 0, -1, -1,
-			"CONNECT TO SERVER", UI_COLOR(lobby_connect_not_ok), NANO_FONT,
+	lobby_ui.lobby_connect_to_server_button = snis_button_init(
+			txx(430), txy(LOBBY_BOTTOM_BTN_Y), -1, -1,
+			"CONNECT TO SERVER", UI_COLOR(lobby_connect_ok), NANO_FONT,
 			lobby_connect_to_server_button_pressed, NULL);
-	snis_button_set_hover_color(lobby_ui.lobby_connect_to_server_button, UI_COLOR(lobby_hover_color));
+	snis_button_set_disabled_color(lobby_ui.lobby_connect_to_server_button,
+					UI_COLOR(lobby_connect_not_ok));
+	snis_button_set_hover_color(lobby_ui.lobby_connect_to_server_button,
+					UI_COLOR(lobby_hover_color));
+	lobby_ui.lobby_prev_page_button = snis_button_init(
+			txx(25), txy(LOBBY_BOTTOM_BTN_Y), -1, -1,
+			"PREV", UI_COLOR(lobby_cancel), NANO_FONT,
+			lobby_prev_page_button_pressed, NULL);
+	snis_button_set_disabled_color(lobby_ui.lobby_prev_page_button, GRAY50);
+	snis_button_set_hover_color(lobby_ui.lobby_prev_page_button, UI_COLOR(lobby_hover_color));
+	lobby_ui.lobby_next_page_button = snis_button_init(
+			txx(105), txy(LOBBY_BOTTOM_BTN_Y), -1, -1,
+			"NEXT", UI_COLOR(lobby_cancel), NANO_FONT,
+			lobby_next_page_button_pressed, NULL);
+	snis_button_set_disabled_color(lobby_ui.lobby_next_page_button, GRAY50);
+	snis_button_set_hover_color(lobby_ui.lobby_next_page_button, UI_COLOR(lobby_hover_color));
+
 	ui_add_button(lobby_ui.lobby_cancel_button, DISPLAYMODE_LOBBYSCREEN,
 			"RETURN TO NETWORK SETUP SCREEN");
 	ui_add_button(lobby_ui.lobby_connect_to_server_button, DISPLAYMODE_LOBBYSCREEN,
 			"CONNECT TO THE SELECTED SERVER");
+	ui_add_button(lobby_ui.lobby_prev_page_button, DISPLAYMODE_LOBBYSCREEN,
+			"PREVIOUS PAGE OF SERVERS");
+	ui_add_button(lobby_ui.lobby_next_page_button, DISPLAYMODE_LOBBYSCREEN,
+			"NEXT PAGE OF SERVERS");
 	snis_button_set_sound(lobby_ui.lobby_cancel_button, UISND3);
 	snis_button_set_sound(lobby_ui.lobby_connect_to_server_button, UISND4);
+	snis_button_set_sound(lobby_ui.lobby_prev_page_button, UISND2);
+	snis_button_set_sound(lobby_ui.lobby_next_page_button, UISND2);
 	ui_hide_widget(lobby_ui.lobby_connect_to_server_button);
+	ui_hide_widget(lobby_ui.lobby_prev_page_button);
+	ui_hide_widget(lobby_ui.lobby_next_page_button);
+
+	for (r = 0; r < LOBBY_MAX_VISIBLE_SERVERS; r++) {
+		lobby_ui.lobby_server_slot[r] = r;
+		lobby_ui.lobby_server_button[r] = snis_button_init(
+				txx(LOBBY_ROW_X),
+				txy(LOBBY_ROW_Y0 + r * LOBBY_ROW_PITCH),
+				txx(LOBBY_ROW_WIDTH),
+				txy(LOBBY_ROW_HEIGHT),
+				"", UI_COLOR(lobby_connecting), NANO_FONT,
+				lobby_server_row_button_pressed,
+				&lobby_ui.lobby_server_slot[r]);
+		snis_button_set_hover_color(lobby_ui.lobby_server_button[r],
+						UI_COLOR(lobby_hover_color));
+		snis_button_set_sound(lobby_ui.lobby_server_button[r], UISND2);
+		ui_add_button(lobby_ui.lobby_server_button[r], DISPLAYMODE_LOBBYSCREEN,
+				"CLICK TO SELECT THIS SERVER");
+		ui_hide_widget(lobby_ui.lobby_server_button[r]);
+	}
 }
 
 static double sample_phaser_wavelength(void);
@@ -24338,6 +24493,10 @@ static void connect_to_lobby_button_pressed(__attribute__((unused)) void *unused
 		return;
 
 	printf("snis_client: connecting to lobby...\n");
+	pthread_mutex_lock(&lobby_data_mutex);
+	lobby_selected_server = -1;
+	lobby_ui.page_offset = 0;
+	pthread_mutex_unlock(&lobby_data_mutex);
 	displaymode = DISPLAYMODE_LOBBYSCREEN;
 	lobbyhost = net_setup_ui.lobbyname;
 	rc = sscanf(net_setup_ui.lobbyportstr, "%d", &lobbyport);
@@ -27408,10 +27567,6 @@ static int main_da_button_release(SDL_MouseButtonEvent *event)
 	}
 
 	switch (displaymode) {
-	case DISPLAYMODE_LOBBYSCREEN:
-		lobbylast1clickx = sng_pixelx_to_screenx(event->x);
-		lobbylast1clicky = sng_pixely_to_screeny(event->y);
-		break;
 	case DISPLAYMODE_SCIENCE:
 		science_button_release(event->button, event->x, event->y);
 		break;

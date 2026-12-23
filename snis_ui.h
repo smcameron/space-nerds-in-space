@@ -256,9 +256,16 @@ struct science_ui {
 	int sci_auto_sweep; /* mirrors player's o->tsd.ship.sci_auto_sweep */
 };
 
+#define LOBBY_MAX_VISIBLE_SERVERS 12
+
 struct lobby_ui {
 	struct button *lobby_cancel_button;
 	struct button *lobby_connect_to_server_button;
+	struct button *lobby_prev_page_button;
+	struct button *lobby_next_page_button;
+	struct button *lobby_server_button[LOBBY_MAX_VISIBLE_SERVERS];
+	int lobby_server_slot[LOBBY_MAX_VISIBLE_SERVERS];
+	int page_offset;
 };
 
 struct comms_ui {
