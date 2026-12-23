@@ -44,6 +44,7 @@
 #include <netinet/tcp.h>
 #include <netinet/in.h>
 #include <netinet/ip.h>
+#include <arpa/inet.h>
 #include <getopt.h>
 #include <signal.h>
 #include <sys/ioctl.h>
@@ -92,6 +93,7 @@
 #include "snis_asset_fetch.h"
 #include "snis_speak.h"
 #include "ssgl/ssgl.h"
+#include "ssgl/ssgl_addrs.h"
 #include "snis_marshal.h"
 #include "snis_packet.h"
 #include "snis_opcode_def.h"
@@ -509,6 +511,25 @@ static int auto_download_assets = 0;
 static pthread_mutex_t lobby_data_mutex = PTHREAD_MUTEX_INITIALIZER;
 static struct ssgl_game_server lobby_game_server[100];
 static int ngameservers = 0;
+static uint32_t lobby_peer_ip = 0;
+
+static void record_lobby_peer_ip(int sock)
+{
+#ifndef __EMSCRIPTEN__
+	struct sockaddr_in peer;
+	socklen_t peerlen = sizeof(peer);
+
+	memset(&peer, 0, sizeof(peer));
+	if (getpeername(sock, (struct sockaddr *) &peer, &peerlen) == 0 &&
+		peer.sin_family == AF_INET) {
+		pthread_mutex_lock(&lobby_data_mutex);
+		lobby_peer_ip = peer.sin_addr.s_addr;
+		pthread_mutex_unlock(&lobby_data_mutex);
+	}
+#else
+	(void) sock;
+#endif
+}
 
 static struct commodity *commodity;
 static int ncommodities;
@@ -930,6 +951,7 @@ static void synchronous_update_lobby_info(void)
 		lobby_count++;
 		if (sock >= 0) {
 			printf("snis_client: synchronous connected to lobby %s:%d\n", lobbyhost, lobbyport);
+			record_lobby_peer_ip(sock);
 			break;
 		}
 		if (errno)
@@ -1014,6 +1036,7 @@ try_again:
 		if (sock >= 0) {
 			printf("snis_client: Connected to lobby %s:%d\n", lobbyhost, lobbyport);
 			lobby_socket = sock;
+			record_lobby_peer_ip(sock);
 			break;
 		}
 		if (errno)
@@ -10416,58 +10439,81 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 	int rc;
 	char portstr[50];
 	char hoststr[50];
-	unsigned char *x;
 	struct add_player_packet app;
-	int attempt_number;
 
-	attempt_number = 1;
 	fprintf(stderr, "snis_client: connect to gameserver thread\n");
+	strlcpy(connecting_to_server_msg, "CONNECTING TO SERVER...", sizeof(connecting_to_server_msg));
+
 	if (avoid_lobby) {
 		strcpy(hoststr, serverhost);
 		snprintf(portstr, sizeof(portstr), "%d", serverport);
+		fprintf(stderr, "snis_client: connecting to %s/%s\n", hoststr, portstr);
+		gameserver_sock = snis_net_connect(hoststr, portstr,
+					connecting_to_server_msg, sizeof(connecting_to_server_msg));
+		if (gameserver_sock < 0) {
+			gameserver_sock = -1;
+			goto error;
+		}
 	} else {
-try_again:
-		fprintf(stderr, "snis_client: connect_to_gameserver_thread, lobby_selected_server = %d, attempt %d\n",
-				lobby_selected_server, attempt_number);
+		struct ssgl_game_server selected;
+		struct ssgl_ipv4_iface client_ifaces[64];
+		uint32_t candidates[SSGL_MAX_IPADDRS + 2];
+		uint32_t peer_ip, connected_ip = 0;
+		uint16_t port;
+		int nclient_ifaces, ncandidates, i;
+		char ip_str[INET_ADDRSTRLEN];
 
-		/* The one the thing we're trying to connect to discovered (which might be behind NAT)
-		 * and the one ssgl_server got from accept().  Depending what's going on, one might be
-		 * more useful than the other.  We'll try one, then the other.  Third try, assume ssgl
-		 * has got useless IP's due to NAT, and guess that maybe our snis_server is on the same
-		 * machine as the lobby, with the port number we got from ssgl.
-		 */
-		if (attempt_number == 1) {
-			x = (unsigned char *) &lobby_game_server[lobby_selected_server].real_ipaddr;
-			snprintf(hoststr, sizeof(hoststr), "%d.%d.%d.%d", x[0], x[1], x[2], x[3]);
-		} else if (attempt_number == 2) {
-			x = (unsigned char *) &lobby_game_server[lobby_selected_server].ipaddr;
-			snprintf(hoststr, sizeof(hoststr), "%d.%d.%d.%d", x[0], x[1], x[2], x[3]);
-		} else if (attempt_number == 3 && lobbyhost != NULL && NAT_ghetto_mode) {
-			fprintf(stderr, "Attempting NAT ghetto method ...\n");
-			snprintf(hoststr, sizeof(hoststr), "%s", lobbyhost);
+		pthread_mutex_lock(&lobby_data_mutex);
+		if (lobby_selected_server < 0 || lobby_selected_server >= ngameservers) {
+			pthread_mutex_unlock(&lobby_data_mutex);
+			gameserver_sock = -1;
+			goto error;
 		}
-		snprintf(portstr, sizeof(portstr), "%d", ntohs(lobby_game_server[lobby_selected_server].port));
-	}
-	fprintf(stderr, "snis_client: connecting to %s/%s\n", hoststr, portstr);
-	strlcpy(connecting_to_server_msg, "CONNECTING TO SERVER...", sizeof(connecting_to_server_msg));
+		selected = lobby_game_server[lobby_selected_server];
+		peer_ip = lobby_peer_ip;
+		pthread_mutex_unlock(&lobby_data_mutex);
 
-	gameserver_sock = snis_net_connect(hoststr, portstr,
-				connecting_to_server_msg, sizeof(connecting_to_server_msg));
-	if (gameserver_sock == SNIS_NET_LOOKUP_FAILED) {
-		gameserver_sock = -1;
-		goto error;
-	}
-	if (gameserver_sock < 0) {
-		gameserver_sock = -1;
-		fprintf(stderr, "Attempt %d: Connect failed\n", attempt_number);
-		if (!avoid_lobby && (attempt_number == 1 ||
-			(attempt_number == 2 && lobbyhost != NULL && NAT_ghetto_mode))) {
-			attempt_number++;
-			if (lobby_game_server[lobby_selected_server].real_ipaddr !=
-						lobby_game_server[lobby_selected_server].ipaddr)
-				goto try_again; /* Try again if there is a 2nd IP address */
+		port = ntohs(selected.port);
+		snprintf(portstr, sizeof(portstr), "%u", (unsigned int) port);
+
+		nclient_ifaces = ssgl_get_local_ipv4_ifaces(client_ifaces, 64);
+		if (nclient_ifaces < 0)
+			nclient_ifaces = 0;
+
+		ncandidates = ssgl_build_connect_candidates(candidates, ARRAYSIZE(candidates),
+					selected.ipaddrs, selected.nipaddrs,
+					selected.ipaddr, selected.real_ipaddr,
+					(selected.flags & SSGL_GS_FLAG_SAME_HOST_AS_LOBBY) != 0,
+					peer_ip, client_ifaces, nclient_ifaces);
+
+		fprintf(stderr, "snis_client: connecting to port %u via candidates:",
+			(unsigned int) port);
+		for (i = 0; i < ncandidates; i++) {
+			inet_ntop(AF_INET, &candidates[i], ip_str, sizeof(ip_str));
+			fprintf(stderr, "%s%s", i == 0 ? " " : ", ", ip_str);
 		}
-		goto error;
+		fprintf(stderr, "\n");
+
+		gameserver_sock = snis_net_connect_ipv4_addrs(candidates, ncandidates, port,
+					&connected_ip, connecting_to_server_msg,
+					sizeof(connecting_to_server_msg));
+		if (gameserver_sock < 0 && lobbyhost != NULL && NAT_ghetto_mode) {
+			fprintf(stderr, "Attempting NAT ghetto method via %s/%s ...\n",
+				lobbyhost, portstr);
+			gameserver_sock = snis_net_connect(lobbyhost, portstr,
+						connecting_to_server_msg,
+						sizeof(connecting_to_server_msg));
+		}
+		if (gameserver_sock < 0) {
+			gameserver_sock = -1;
+			fprintf(stderr, "snis_client: connect failed to all candidates\n");
+			goto error;
+		}
+		if (connected_ip) {
+			inet_ntop(AF_INET, &connected_ip, ip_str, sizeof(ip_str));
+			fprintf(stderr, "snis_client: connected to %s/%u\n",
+				ip_str, (unsigned int) port);
+		}
 	}
 
 	rc = snis_writesocket(gameserver_sock, SNIS_PROTOCOL_VERSION, strlen(SNIS_PROTOCOL_VERSION));

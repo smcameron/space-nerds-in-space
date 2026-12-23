@@ -64,6 +64,7 @@
 #include "build_bug_on.h"
 #include "ssgl/ssgl.h"
 #include "ssgl/ssgl_addrs.h"
+#include "snis_net_transport.h"
 #include "snis_version.h"
 #include "snis_ship_type.h"
 #include "snis_faction.h"
@@ -271,6 +272,7 @@ static struct multiverse_server_info {
 	int sock;			/* Socket to the snis_multiverse process */
 	uint32_t ipaddr;		/* IP address of snis_multiverse obtained from ssgl_server */
 	uint32_t real_ipaddr;		/* Alternate IP address obtained from ssgl, both network byte order */
+	uint64_t server_id;		/* SSGL server_id of connected snis_multiverse */
 	uint16_t port;			/* listening port of snis_multiverse obtained from ssgl_server */
 	pthread_t read_thread;		/* Thread that reads from snis_multiverse */
 	pthread_t write_thread;		/* Thread to write to snis_multiverse */
@@ -35227,99 +35229,61 @@ protocol_error:
 }
 
 static void connect_to_multiverse(struct multiverse_server_info *msi,
-					uint32_t ipaddr, uint32_t real_ipaddr, uint16_t port)
+					const struct ssgl_game_server *gs)
 {
-	int rc;
+	int rc, i;
 	int sock = -1;
-	struct addrinfo *mvserverinfo, *i;
-	struct addrinfo hints;
-	unsigned char *x = NULL;
+	struct ssgl_ipv4_iface local_ifaces[64];
+	uint32_t candidates[SSGL_MAX_IPADDRS + 2];
+	uint32_t lobby_peer_ip, connected_ip = 0;
+	uint16_t port;
+	int nlocal, ncandidates;
 	char response[100];
 	char starsystem_name[SSGL_LOCATIONSIZE];
-	int attempt_number = 1;
+	char portstr[50];
+	char errmsg[256];
+	char ip_str[INET_ADDRSTRLEN];
 
 	assert(msi);
+	assert(gs);
 
-	char portstr[50];
-	char hoststr[50];
+	port = ntohs(gs->port);
+	snprintf(portstr, sizeof(portstr), "%u", (unsigned int) port);
 
-try_again:
-	snprintf(portstr, sizeof(portstr), "%d", port);
-	if (attempt_number == 1) {
-		x = (unsigned char *) &ipaddr;
-		snprintf(hoststr, sizeof(hoststr), "%d.%d.%d.%d", x[0], x[1], x[2], x[3]);
-	} else if (attempt_number == 2) {
-		x = (unsigned char *) &real_ipaddr;
-		snprintf(hoststr, sizeof(hoststr), "%d.%d.%d.%d", x[0], x[1], x[2], x[3]);
-	} else if (lobbyhost && NAT_ghetto_mode) {
-		/* NAT ghetto mode.  Our IP addresses from ssgl_server failed. So take a wild
-		 * guess that maybe this is because of NAT, and maybe snis_multiverse is running
-		 * on the same host as ssgl_server, and try that IP with the port number we got
-		 * from ssgl_server.
-		 */
-		fprintf(stderr, "Trying NAT ghetto method ...\n");
-		snprintf(hoststr, sizeof(hoststr), "%s", lobbyhost);
-		assert(attempt_number >= 3);
-		x = NULL;
-	} else {
-		/* Should not get here. */
-		snprintf(hoststr, sizeof(hoststr), "localhost");
-		x = NULL;
-	}
+	nlocal = ssgl_get_local_ipv4_ifaces(local_ifaces, 64);
+	if (nlocal < 0)
+		nlocal = 0;
+	lobby_peer_ip = server_tracker_get_lobby_peer_ip(server_tracker);
+	ncandidates = ssgl_build_connect_candidates(candidates, ARRAYSIZE(candidates),
+				gs->ipaddrs, gs->nipaddrs, gs->ipaddr, gs->real_ipaddr,
+				(gs->flags & SSGL_GS_FLAG_SAME_HOST_AS_LOBBY) != 0,
+				lobby_peer_ip, local_ifaces, nlocal);
 
 	if (multiverse_debug) {
-		if (x) {
-			fprintf(stderr, "%s: connecting to multiverse %s %hhu.%hhu.%hhu.%hhu/%hu\n",
-				logprefix(), hoststr, x[0], x[1], x[2], x[3], port);
-		} else {
-			fprintf(stderr, "%s: connecting to multiverse %s/%hu\n",
-				logprefix(), hoststr, port);
+		fprintf(stderr, "%s: connecting to multiverse port %u via candidates:",
+			logprefix(), (unsigned int) port);
+		for (i = 0; i < ncandidates; i++) {
+			inet_ntop(AF_INET, &candidates[i], ip_str, sizeof(ip_str));
+			fprintf(stderr, "%s%s", i == 0 ? " " : ", ", ip_str);
 		}
-	}
-	int flag = 1;
-
-
-	memset(&hints, 0, sizeof(hints));
-	hints.ai_family = AF_INET;
-	hints.ai_socktype = SOCK_STREAM;
-	hints.ai_flags = AI_PASSIVE | AI_NUMERICSERV | AI_NUMERICHOST;
-	rc = getaddrinfo(hoststr, portstr, &hints, &mvserverinfo);
-	if (rc) {
-		fprintf(stderr, "%s: Failed looking up %s:%s: %s\n",
-			logprefix(), hoststr, portstr, gai_strerror(rc));
-		goto error;
+		fprintf(stderr, "\n");
 	}
 
-	for (i = mvserverinfo; i != NULL; i = i->ai_next)
-		if (i->ai_family == AF_INET)
-			break;
-	if (i == NULL)
-		goto error;
-
-	sock = socket(AF_INET, SOCK_STREAM, i->ai_protocol);
-	if (sock < 0)
-		goto error;
-
-	rc = connect(sock, i->ai_addr, i->ai_addrlen);
-	if (rc < 0) {
-		if (attempt_number == 1 ||
-			(attempt_number == 2 && lobbyhost != NULL && NAT_ghetto_mode)) {
-			fprintf(stderr, "%s: connect() to %s:%s failed: %s\n",
-				logprefix(), hoststr, portstr, strerror(errno));
-			attempt_number++;
-			goto try_again;
-		} else {
-			goto error;
-		}
+	errmsg[0] = '\0';
+	sock = snis_net_connect_ipv4_addrs(candidates, ncandidates, port,
+				&connected_ip, errmsg, sizeof(errmsg));
+	if (sock < 0 && lobbyhost && NAT_ghetto_mode) {
+		/* NAT ghetto mode: fall back to connecting to lobbyhost directly. */
+		fprintf(stderr, "Trying NAT ghetto method via %s/%s ...\n",
+			lobbyhost, portstr);
+		connected_ip = 0;
+		sock = snis_net_connect(lobbyhost, portstr, errmsg, sizeof(errmsg));
 	}
-
-	rc = setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, (char *) &flag, sizeof(int));
-	if (rc)
-		fprintf(stderr, "setsockopt(TCP_NODELAY) failed.\n");
-	uint8_t iptos_lowdelay = IPTOS_LOWDELAY;
-	rc = setsockopt(sock, IPPROTO_IP, IPTOS_LOWDELAY, (char *) &iptos_lowdelay, sizeof(iptos_lowdelay));
-	if (rc)
-		fprintf(stderr, "setsockopt(IPTOS_LOWDELAY) failed.\n");
+	if (sock < 0) {
+		fprintf(stderr, "%s: failed connecting to multiverse: %s\n",
+			logprefix(), errmsg);
+		goto error;
+	}
 	const int len = sizeof(SNIS_MULTIVERSE_VERSION) - 1;
 	if (multiverse_debug)
 		fprintf(stderr, "%s: writing SNIS_MULTIVERSE_VERSION (len = %d)\n",
@@ -35367,17 +35331,20 @@ try_again:
 	}
 	if (multiverse_debug) {
 		fprintf(stderr, "%s: write starsystem name %s to multiverse\n", logprefix(), starsystem_name);
-		if (x)
-			fprintf(stderr, "%s: connected to snis_multiverse (%hhu.%hhu.%hhu.%hhu/%hu on socket %d)\n",
-				logprefix(), x[0], x[1], x[2], x[3], port, sock);
-		else
+		if (connected_ip) {
+			inet_ntop(AF_INET, &connected_ip, ip_str, sizeof(ip_str));
 			fprintf(stderr, "%s: connected to snis_multiverse (%s/%hu on socket %d)\n",
-				logprefix(), hoststr, port, sock);
+				logprefix(), ip_str, port, sock);
+		} else {
+			fprintf(stderr, "%s: connected to snis_multiverse (%s/%hu on socket %d)\n",
+				logprefix(), lobbyhost ? lobbyhost : "?", port, sock);
+		}
 	}
 
 	msi->sock = sock;
-	msi->ipaddr = ipaddr;
-	msi->real_ipaddr = ipaddr;
+	msi->ipaddr = connected_ip ? connected_ip : gs->ipaddr;
+	msi->real_ipaddr = gs->real_ipaddr;
+	msi->server_id = gs->server_id;
 	msi->port = port;
 	msi->writer_time_to_exit = 0;
 	msi->reader_time_to_exit = 0;
@@ -35405,7 +35372,6 @@ try_again:
 	}
 	if (multiverse_debug)
 		fprintf(stderr, "%s: started multiverse writer thread\n", logprefix());
-	freeaddrinfo(mvserverinfo);
 	return;
 
 error:
@@ -35415,7 +35381,6 @@ error:
 		msi->sock = -1;
 		msi->port = -1;
 	}
-	freeaddrinfo(mvserverinfo);
 	return;
 }
 
@@ -35502,9 +35467,8 @@ static void update_starmap(struct ssgl_game_server *gameserver, int ngameservers
 static void servers_changed_cb(__attribute__((unused)) void *cookie)
 {
 	struct ssgl_game_server *gameserver = NULL;
+	struct ssgl_game_server selected_mv;
 	int i, nservers, same_as_before = 0;
-	uint32_t ipaddr = -1, real_ipaddr = -1;
-	uint16_t port = -1;
 	int found_multiverse_server = 0;
 
 	fprintf(stderr, "%s: servers_changed_cb, solarsystem_name = '%s'\n", logprefix(), solarsystem_name);
@@ -35543,17 +35507,20 @@ static void servers_changed_cb(__attribute__((unused)) void *cookie)
 			continue;
 		fprintf(stderr, "%s: servers_changed_cb i = %d, game type = SNIS-MVERSE\n",
 			logprefix(), i);
-		if (gameserver[i].ipaddr == multiverse_server->ipaddr &&
-		    ntohs(gameserver[i].port) == multiverse_server->port) {
+		if (multiverse_server->sock != -1 &&
+			ntohs(gameserver[i].port) == multiverse_server->port &&
+			((gameserver[i].server_id != 0 &&
+			  gameserver[i].server_id == multiverse_server->server_id) ||
+			 (gameserver[i].server_id == 0 &&
+			  gameserver[i].ipaddr == multiverse_server->ipaddr))) {
 			same_as_before = 1;
 			break;
 		}
 		fprintf(stderr, "%s: servers_changed_cb i = %d, new ip/port\n",
 			logprefix(), i);
-		ipaddr = gameserver[i].ipaddr;
-		port = ntohs(gameserver[i].port);
+		selected_mv = gameserver[i];
 		fprintf(stderr, "%s: connect_to_multiverse, ipaddr=%08x,port=%d\n",
-			logprefix(), ipaddr, port);
+			logprefix(), selected_mv.ipaddr, ntohs(selected_mv.port));
 		found_multiverse_server = 1;
 		break;
 	}
@@ -35578,7 +35545,7 @@ static void servers_changed_cb(__attribute__((unused)) void *cookie)
 	}
 	fprintf(stderr, "%s: servers_changed_cb connecting to multiverse server\n",
 			logprefix());
-	connect_to_multiverse(multiverse_server, ipaddr, real_ipaddr, port);
+	connect_to_multiverse(multiverse_server, &selected_mv);
 	if (multiverse_server->sock >= 0)
 		send_demon_console_color_msg(YELLOW, "%s connected to multiverse server", logprefix());
 	else

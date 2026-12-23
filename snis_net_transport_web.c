@@ -39,6 +39,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <time.h>
+#include <arpa/inet.h>
 
 #include <emscripten.h>
 #include <emscripten/eventloop.h>
@@ -279,6 +280,33 @@ int snis_net_connect(const char *host, const char *port, char *errmsg, int errms
 	}
 	pthread_mutex_unlock(&web_socket_lock);
 	return id + FIRST_WEB_SOCKET_FD;
+}
+
+int snis_net_connect_ipv4_addrs(const uint32_t *addrs, int naddrs,
+				uint16_t port, uint32_t *connected_addr,
+				char *errmsg, int errmsglen)
+{
+	char hoststr[INET_ADDRSTRLEN];
+	char portstr[16];
+	int i, fd;
+
+	if (!addrs || naddrs <= 0 || port == 0) {
+		if (errmsg && errmsglen > 0)
+			snprintf(errmsg, errmsglen, "No candidate server addresses");
+		return SNIS_NET_CONNECT_FAILED;
+	}
+	snprintf(portstr, sizeof(portstr), "%u", (unsigned int) port);
+	for (i = 0; i < naddrs; i++) {
+		if (!inet_ntop(AF_INET, &addrs[i], hoststr, sizeof(hoststr)))
+			continue;
+		fd = snis_net_connect(hoststr, portstr, errmsg, errmsglen);
+		if (fd >= 0) {
+			if (connected_addr)
+				*connected_addr = addrs[i];
+			return fd;
+		}
+	}
+	return SNIS_NET_CONNECT_FAILED;
 }
 
 int snis_net_recv(int fd, void *buffer, int len)

@@ -1226,8 +1226,8 @@ bin/test_wled:	test_wled.c ${OD}/snis_wled.o Makefile ${BIN}
 bin/test_solarsystem_config:	test_solarsystem_config.c ${OD}/solarsystem_config.o ${OD}/string-utils.o ${OD}/stacktrace.o ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ $< ${OD}/solarsystem_config.o ${OD}/string-utils.o ${OD}/stacktrace.o
 
-bin/test_ssgl_addrs:	test_ssgl_addrs.c ssgl/ssgl_addrs.c ssgl/ssgl_addrs.h Makefile ${BIN}
-	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ test_ssgl_addrs.c ssgl/ssgl_addrs.c
+bin/test_ssgl_addrs:	test_ssgl_addrs.c ssgl/ssgl_addrs.c ssgl/ssgl_addrs.h ${OD}/snis_net_transport.o Makefile ${BIN}
+	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ test_ssgl_addrs.c ssgl/ssgl_addrs.c ${OD}/snis_net_transport.o
 
 bin/test_crater:	$(OD)/test_crater.o $(OD)/crater.o $(OD)/mathutils.o $(OD)/mtwist.o ${OD}/png_utils.o ${BIN}
 	$(CC) ${BOUNDSFLAGS} -o $@ ${PNGCFLAGS} $(OD)/test_crater.o $(OD)/crater.o $(OD)/mtwist.o ${OD}/png_utils.o ${PNGLIBS} $(OD)/mathutils.o -lm

@@ -26,6 +26,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 #include <string.h>
 #include <time.h>
 #include <errno.h>
@@ -39,6 +41,7 @@ struct server_tracker {
 	char *lobbyhost;
 	pthread_t thread;
 	int sock;
+	uint32_t lobby_peer_ip;
 	int time_to_quit;
 	pthread_mutex_t mutex;
 	struct ssgl_game_server *game_server;
@@ -131,6 +134,18 @@ static void *server_tracker_thread(void *tracker_info)
 			"snis_server", "connect to lobby", __func__, strerror(errno));
 		fprintf(stderr, "snis_server: server tracker thread exiting\n");
 		return NULL;
+	}
+	{
+		struct sockaddr_in peer;
+		socklen_t peerlen = sizeof(peer);
+
+		memset(&peer, 0, sizeof(peer));
+		if (getpeername(st->sock, (struct sockaddr *) &peer, &peerlen) == 0 &&
+			peer.sin_family == AF_INET) {
+			pthread_mutex_lock(&st->mutex);
+			st->lobby_peer_ip = peer.sin_addr.s_addr;
+			pthread_mutex_unlock(&st->mutex);
+		}
 	}
 
 	memset(&server_filter, 0, sizeof(server_filter));
@@ -238,5 +253,17 @@ int server_tracker_get_multiverse_list(struct server_tracker *st,
 	copy_game_server_list(server_list, nservers, st->mverse_server, st->mverse_server_count);
 	pthread_mutex_unlock(&st->mutex);
 	return 0;
+}
+
+uint32_t server_tracker_get_lobby_peer_ip(struct server_tracker *st)
+{
+	uint32_t ip;
+
+	if (!st)
+		return 0;
+	pthread_mutex_lock(&st->mutex);
+	ip = st->lobby_peer_ip;
+	pthread_mutex_unlock(&st->mutex);
+	return ip;
 }
 

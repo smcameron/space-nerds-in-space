@@ -22,9 +22,14 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 #include <arpa/inet.h>
 
 #include "ssgl/ssgl_addrs.h"
+#include "snis_net_transport.h"
 
 static int total_tests = 0;
 static int tests_failed = 0;
@@ -287,12 +292,91 @@ static void test_build_connect_candidates(void)
 	check_addr_at("cand6 loopback", out, n, 0, "127.0.0.1");
 }
 
+static void test_staggered_connect(void)
+{
+	struct sockaddr_in sa;
+	socklen_t salen = sizeof(sa);
+	uint32_t addrs[2], connected = 0;
+	char errmsg[128];
+	char b = 'Z', got = 0;
+	uint16_t port;
+	int listen_fd, cli_fd, srv_fd, fl;
+
+	check_int("stagger empty addrs",
+		snis_net_connect_ipv4_addrs(addrs, 0, 1234, &connected,
+					errmsg, sizeof(errmsg)),
+		SNIS_NET_CONNECT_FAILED);
+	check_int("stagger zero port",
+		snis_net_connect_ipv4_addrs(addrs, 1, 0, &connected,
+					errmsg, sizeof(errmsg)),
+		SNIS_NET_CONNECT_FAILED);
+
+	listen_fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	total_tests++;
+	if (listen_fd < 0) {
+		fprintf(stderr, "FAIL stagger socket() failed\n");
+		tests_failed++;
+		return;
+	}
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_addr.s_addr = ip4("127.0.0.1");
+	sa.sin_port = 0;
+	if (bind(listen_fd, (struct sockaddr *) &sa, sizeof(sa)) < 0 ||
+		listen(listen_fd, 4) < 0 ||
+		getsockname(listen_fd, (struct sockaddr *) &sa, &salen) < 0) {
+		fprintf(stderr, "FAIL stagger listener setup failed\n");
+		tests_failed++;
+		close(listen_fd);
+		return;
+	}
+	port = ntohs(sa.sin_port);
+
+	/* 127.0.0.2 refuses immediately; 127.0.0.1 accepts. */
+	addrs[0] = ip4("127.0.0.2");
+	addrs[1] = ip4("127.0.0.1");
+	cli_fd = snis_net_connect_ipv4_addrs(addrs, 2, port, &connected,
+					errmsg, sizeof(errmsg));
+	total_tests++;
+	if (cli_fd < 0) {
+		fprintf(stderr, "FAIL stagger failover connect failed: %s\n", errmsg);
+		tests_failed++;
+		close(listen_fd);
+		return;
+	}
+	check_addr_at("stagger winner", &connected, 1, 0, "127.0.0.1");
+
+	fl = fcntl(cli_fd, F_GETFL, 0);
+	check_int("stagger blocking restored", (fl >= 0 && !(fl & O_NONBLOCK)), 1);
+
+	srv_fd = accept(listen_fd, NULL, NULL);
+	total_tests++;
+	if (srv_fd < 0) {
+		fprintf(stderr, "FAIL stagger accept() failed\n");
+		tests_failed++;
+	} else {
+		check_int("stagger send byte", (int) write(cli_fd, &b, 1), 1);
+		check_int("stagger recv byte", (int) read(srv_fd, &got, 1), 1);
+		check_int("stagger byte match", (int) got, (int) b);
+		close(srv_fd);
+	}
+	snis_net_close(cli_fd);
+
+	/* Single unreachable candidate fails promptly. */
+	cli_fd = snis_net_connect_ipv4_addrs(addrs, 1, port, &connected,
+					errmsg, sizeof(errmsg));
+	check_int("stagger refused fails", cli_fd, SNIS_NET_CONNECT_FAILED);
+
+	close(listen_fd);
+}
+
 int main(void)
 {
 	test_helpers();
 	test_local_addrs();
 	test_rank_for_client();
 	test_build_connect_candidates();
+	test_staggered_connect();
 
 	printf("test_ssgl_addrs: %d tests, %d failed\n", total_tests, tests_failed);
 	return tests_failed ? 1 : 0;

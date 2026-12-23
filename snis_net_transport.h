@@ -21,6 +21,8 @@
  * protocol) is the same for both.
  */
 
+#include <stdint.h>
+
 #ifdef DEFINE_SNIS_NET_TRANSPORT_GLOBALS
 #define GLOBAL
 #else
@@ -35,6 +37,16 @@
  * message is left in errmsg.
  */
 GLOBAL int snis_net_connect(const char *host, const char *port, char *errmsg, int errmsglen);
+
+/* Connect to the first reachable IPv4 address in addrs[0..naddrs-1] (network
+ * byte order) on port (host byte order), staggering attempts so an
+ * unreachable address does not stall subsequent candidates. If connected_addr
+ * is non-NULL, stores the winning IPv4 address (network byte order) on
+ * success. Returns a connected descriptor, or SNIS_NET_CONNECT_FAILED.
+ */
+GLOBAL int snis_net_connect_ipv4_addrs(const uint32_t *addrs, int naddrs,
+					uint16_t port, uint32_t *connected_addr,
+					char *errmsg, int errmsglen);
 
 /* Like recv(2) and send(2), without flags. */
 GLOBAL int snis_net_recv(int fd, void *buffer, int len);
