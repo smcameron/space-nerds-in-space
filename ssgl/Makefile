@@ -68,11 +68,11 @@ COMPILE=$(CC) ${MYCFLAGS} -c -o $@ $< && $(ECHO) '  COMPILE' $<
 MYCFLAGS=${DEBUGFLAG} ${OPTIMIZEFLAG} --pedantic -Wall -Wvla ${STOP_ON_WARN} -pthread ${LRTFLAGS} $(CFLAGS) \
 	${COMPSPECCFLAGS} -Wstrict-prototypes
 
-SERVEROBJS=ssgl_sanitize.o ssgl_sleep.o \
+SERVEROBJS=ssgl_sanitize.o ssgl_sleep.o ssgl_addrs.o \
 	ssgl_socket_io.o ssgl_log.o ssgl_get_primary_host_ip_addr.o ssgl_get_gamelobby_port.o \
 	ssgl_string.o
 
-ARCHIVEOBJS=ssgl_sleep.o ssgl_sanitize.o ssgl_recv_game_servers.o \
+ARCHIVEOBJS=ssgl_sleep.o ssgl_sanitize.o ssgl_addrs.o ssgl_recv_game_servers.o \
 		ssgl_connect_to_lobby.o ssgl_socket_io.o ssgl_get_primary_host_ip_addr.o \
 		ssgl_register_gameserver.o ssgl_log.o ssgl_register_for_bcast_packet.o \
 		ssgl_get_gamelobby_port.o ssgl_string.o
@@ -83,7 +83,8 @@ LINKCLIENT=$(CC) ${MYCFLAGS} -L. -o $@ $< -lssglclient $(LDFLAGS) && $(ECHO) '  
 AR ?= ar
 ARCHIVE=$(AR) -cr $@ ${ARCHIVEOBJS} && $(ECHO) '  ARCHIVE' $@
 
-SRCS = ssgl_connect_to_lobby.c \
+SRCS = ssgl_addrs.c \
+	ssgl_connect_to_lobby.c \
 	ssgl_gameclient_example.c \
 	ssgl_gameserver_example.c \
 	ssgl_get_primary_host_ip_addr.c \
@@ -95,6 +96,7 @@ SRCS = ssgl_connect_to_lobby.c \
 	ssgl_string.c \
 	ssgl_log.c \
 	ssgl_socket_io.c \
+	ssgl_addrs.h \
 	ssgl_connect_to_lobby.h \
 	ssgl.h \
 	ssgl_protocol_id.h \
@@ -119,6 +121,9 @@ ssgl_sleep.o:	ssgl_sleep.c
 	$(Q)$(COMPILE)
 
 ssgl_socket_io.o:	ssgl_socket_io.c
+	$(Q)$(COMPILE)
+
+ssgl_addrs.o:	ssgl_addrs.c ssgl_addrs.h
 	$(Q)$(COMPILE)
 
 ssgl_sanitize.o:	ssgl_sanitize.c ssgl_sanitize.h

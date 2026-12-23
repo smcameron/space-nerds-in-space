@@ -479,7 +479,8 @@ TESTPROGS=bin/test-matrix bin/test-mathutils bin/test-space-partition \
 		bin/test_mesh_fracture bin/test_wled \
 		bin/test_key_value_parser bin/test_stringutils \
 		bin/test_transport_contract bin/test_snis_ship_type \
-		bin/test_nonuniform_random_sampler bin/test_starbase_metadata
+		bin/test_nonuniform_random_sampler bin/test_starbase_metadata \
+		bin/test_ssgl_addrs
 FUZZPROGS=fuzz_obj_parser fuzz_snis_read_ship_types \
 		fuzz_solarsystem_asset_spec_read fuzz_read_thrust_attachments \
 		fuzz_process_manifest fuzz_read_joystick_config \
@@ -599,7 +600,7 @@ COMMONOBJS=$(patsubst %,$(OD)/%,${_COMMONOBJS}) $(OD)/mikktspace.o
 # The lobby connection goes over snis_net_transport (snis_web_ssgl.c), not
 # ssgl_connect_to_lobby.c and ssgl_socket_io.c, and a browser never registers
 # a game server with the lobby.
-_SSGLWEBOBJS=ssgl_sleep.o ssgl_sanitize.o ssgl_recv_game_servers.o \
+_SSGLWEBOBJS=ssgl_sleep.o ssgl_sanitize.o ssgl_addrs.o ssgl_recv_game_servers.o \
 		ssgl_get_primary_host_ip_addr.o ssgl_log.o ssgl_get_gamelobby_port.o ssgl_string.o
 SSGL=$(OD)/libssglclient.a
 LIBS=${SSGL} -lm ${PNGLIBS}
@@ -1224,6 +1225,9 @@ bin/test_wled:	test_wled.c ${OD}/snis_wled.o Makefile ${BIN}
 
 bin/test_solarsystem_config:	test_solarsystem_config.c ${OD}/solarsystem_config.o ${OD}/string-utils.o ${OD}/stacktrace.o ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ $< ${OD}/solarsystem_config.o ${OD}/string-utils.o ${OD}/stacktrace.o
+
+bin/test_ssgl_addrs:	test_ssgl_addrs.c ssgl/ssgl_addrs.c ssgl/ssgl_addrs.h Makefile ${BIN}
+	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ test_ssgl_addrs.c ssgl/ssgl_addrs.c
 
 bin/test_crater:	$(OD)/test_crater.o $(OD)/crater.o $(OD)/mathutils.o $(OD)/mtwist.o ${OD}/png_utils.o ${BIN}
 	$(CC) ${BOUNDSFLAGS} -o $@ ${PNGCFLAGS} $(OD)/test_crater.o $(OD)/crater.o $(OD)/mtwist.o ${OD}/png_utils.o ${PNGLIBS} $(OD)/mathutils.o -lm
