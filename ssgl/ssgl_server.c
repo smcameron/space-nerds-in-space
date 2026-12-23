@@ -41,6 +41,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <signal.h>
+#include <getopt.h>
 
 #include "ssgl.h"
 #include "ssgl_addrs.h"
@@ -58,6 +59,7 @@ static time_t expiration[MAX_GAME_SERVERS];
 
 /* lock to protect ngame_servers, ssgl_game_server[] and expiration[] */ 
 static pthread_mutex_t ssgl_mutex = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t bind_ipaddr = 0; /* network byte order; 0 = all interfaces */
 
 static void ssgl_exit(char *reason, int code)
 {
@@ -616,6 +618,8 @@ static void broadcast_lobby_once(unsigned short udp_port,
 		ipaddr = ((struct sockaddr_in *) a->ifa_addr)->sin_addr.s_addr;
 		if (ipaddr == 0)
 			continue;
+		if (bind_ipaddr != 0 && ipaddr != bind_ipaddr)
+			continue;
 
 		if (a->ifa_broadaddr != NULL && a->ifa_broadaddr->sa_family == AF_INET) {
 			broadcast = ((struct sockaddr_in *) a->ifa_broadaddr)->sin_addr.s_addr;
@@ -715,33 +719,60 @@ static void start_broadcast_lobby_info_thread(struct broadcast_lobby_thread_info
 	}
 }
 
+static void usage(void)
+{
+	fprintf(stderr, "usage: ssgl_server [-b|--bind ip|iface] [--find-ip-address]\n");
+}
+
 static int find_ip_address(void)
 {
 	uint32_t ipaddr = 0;
-	struct in_addr ip;
+	char ip_str[INET_ADDRSTRLEN];
 
-	if (ssgl_get_primary_host_ip_addr(&ipaddr) == 0) {
-		ip.s_addr = ipaddr;
-		fprintf(stdout, "%s\n", inet_ntoa(ip));
+	if (ssgl_get_local_ipv4_addrs(&ipaddr, 1) > 0 &&
+		inet_ntop(AF_INET, &ipaddr, ip_str, sizeof(ip_str))) {
+		fprintf(stdout, "%s\n", ip_str);
 		return 0;
-	} else {
-		fprintf(stderr, "Unable to find IP address\n");
-		return -1;
 	}
+	fprintf(stderr, "Unable to find IP address\n");
+	return -1;
 }
 
 int main(int argc, char *argv[])
 {
-	int rendezvous, connection, rc;
+	int rendezvous, connection, rc, opt;
 	struct sockaddr_in listen_address;
 	struct sockaddr_in remote_addr;
 	socklen_t remote_addr_len;
 	int on;
 	const char daemon_failed[] = "daemon(3) failed, exiting.\n";
 	struct broadcast_lobby_thread_info ports;
+	static const struct option long_options[] = {
+		{ "bind", required_argument, NULL, 'b' },
+		{ "find-ip-address", no_argument, NULL, 1000 },
+		{ "help", no_argument, NULL, 'h' },
+		{ 0, 0, 0, 0 },
+	};
 
-	if (argc > 1 && strcmp(argv[1], "--find-ip-address") == 0)
-		exit(find_ip_address());
+	while ((opt = getopt_long(argc, argv, "b:h", long_options, NULL)) != -1) {
+		switch (opt) {
+		case 'b':
+			if (ssgl_resolve_bind_ipv4(optarg, &bind_ipaddr) != 0) {
+				fprintf(stderr, "ssgl_server: invalid bind address or interface '%s'\n",
+					optarg);
+				exit(1);
+			}
+			break;
+		case 1000:
+			exit(find_ip_address());
+		case 'h':
+			usage();
+			exit(0);
+		default:
+			usage();
+			exit(1);
+		}
+	}
 
 	if (daemon(1, 0) != 0) {
 		if (write(2, daemon_failed, sizeof(daemon_failed)) != sizeof(daemon_failed))
@@ -781,9 +812,9 @@ int main(int argc, char *argv[])
 		ssgl_exit("setsockopt failed.", 1);
 	}
 
-	/* Bind the socket to "any address" on our port */
+	/* Bind the socket to the configured address, or any address by default */
 	listen_address.sin_family = AF_INET;
-	listen_address.sin_addr.s_addr = INADDR_ANY;
+	listen_address.sin_addr.s_addr = bind_ipaddr ? bind_ipaddr : INADDR_ANY;
 	listen_address.sin_port = ports.tcp_port;
 	rc = bind(rendezvous, (struct sockaddr *) &listen_address, sizeof(listen_address));
 	if (rc < 0) {

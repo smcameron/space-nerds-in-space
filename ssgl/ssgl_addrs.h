@@ -45,6 +45,11 @@ int ssgl_ipv4_is_local_host_addr(uint32_t ipaddr,
 int ssgl_get_local_ipv4_ifaces(struct ssgl_ipv4_iface *ifaces, int max_ifaces);
 int ssgl_get_local_ipv4_addrs(uint32_t *addrs, int max_addrs);
 
+/* Resolve an IPv4 address string or local interface name (e.g. "eth1", "lo")
+ * to an IPv4 address in network byte order. Returns 0 on success, -1 on error.
+ */
+int ssgl_resolve_bind_ipv4(const char *spec, uint32_t *out_ipaddr);
+
 int ssgl_rank_addrs_for_client(uint32_t *out_addrs, int max_out,
 				const uint32_t *server_addrs, int nserver_addrs,
 				uint32_t server_real_ip, int same_host_as_lobby,

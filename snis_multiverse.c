@@ -108,6 +108,8 @@ static int snis_log_level = 2;
 static int nconnections = 0;
 static int debuglevel = 0;
 static int allow_remote_networks = 0;
+static uint32_t bind_ipaddr = 0; /* network byte order; 0 = all interfaces */
+static char bind_ip_str[INET_ADDRSTRLEN] = "";
 
 #define MAX_BRIDGES 1024
 #define MAX_CONNECTIONS 100
@@ -575,8 +577,9 @@ static int restore_bridge_info(const char *filename, struct bridge_info *b, unsi
 
 static void usage(void)
 {
-	fprintf(stderr, "usage: snis_multiverse [--autowrangle] -l lobbyserver -n servernick \\\n");
-	fprintf(stderr, "          -L location [ --exempt snis-server-location] [ -r resume-limit-minutes ]\n");
+	fprintf(stderr, "usage: snis_multiverse [--autowrangle] [ -b|--bind ip|iface ]\n");
+	fprintf(stderr, "          -l lobbyserver -n servernick -L location\n");
+	fprintf(stderr, "          [ --exempt snis-server-location] [ -r resume-limit-minutes ]\n");
 	fprintf(stderr, "       snis_multiverse --acknowledgments\n");
 	exit(1);
 }
@@ -1430,15 +1433,21 @@ static void *listener_thread_fn(__attribute__((unused)) void *unused)
 		snis_log(SNIS_INFO, "snis_multiverse: Trying port %d\n", port);
 		snprintf(portstr, sizeof(portstr), "%d", port);
 		memset(&hints, 0, sizeof(struct addrinfo));
-		hints.ai_family = AF_UNSPEC;    /* Allow IPv4 or IPv6 */
 		hints.ai_socktype = SOCK_STREAM;
-		hints.ai_flags = AI_PASSIVE | AI_NUMERICSERV;    /* For wildcard IP address */
 		hints.ai_protocol = 0;          /* Any protocol */
 		hints.ai_canonname = NULL;
 		hints.ai_addr = NULL;
 		hints.ai_next = NULL;
 
-		s = getaddrinfo(NULL, portstr, &hints, &result);
+		if (bind_ipaddr != 0) {
+			hints.ai_family = AF_INET;
+			hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+			s = getaddrinfo(bind_ip_str, portstr, &hints, &result);
+		} else {
+			hints.ai_family = AF_UNSPEC;    /* Allow IPv4 or IPv6 */
+			hints.ai_flags = AI_PASSIVE | AI_NUMERICSERV;    /* For wildcard IP address */
+			s = getaddrinfo(NULL, portstr, &hints, &result);
+		}
 		if (s != 0) {
 			fprintf(stderr, "snis_multiverse: snis_multiverse: getaddrinfo: %s\n", gai_strerror(s));
 			snis_log(SNIS_ERROR, "snis_multiverse: snis_multiverse: getaddrinfo: %s\n", gai_strerror(s));
@@ -1460,6 +1469,7 @@ static void *listener_thread_fn(__attribute__((unused)) void *unused)
 				break;                  /* Success */
 			close(rendezvous);
 		}
+		freeaddrinfo(result);
 		if (rp != NULL)
 			break;
 	}
@@ -1702,6 +1712,7 @@ static struct option long_options[] = {
 	{ "acknowledgments", no_argument, NULL, OPT_ACKNOWLEDGMENTS },
 	{ "acknowledgements", no_argument, NULL, OPT_ACKNOWLEDGMENTS },
 	{ "autowrangle", no_argument, NULL, 'a' },
+	{ "bind", required_argument, NULL, 'b' },
 	{ "exempt", required_argument, NULL, 'e'},
 	{ "lobby", required_argument, NULL, 'l'},
 	{ "servernick", required_argument, NULL, 'n'},
@@ -1730,7 +1741,7 @@ static void parse_options(int argc, char *argv[], char **lobby_name, char **nick
 		usage();
 	while (1) {
 		int option_index;
-		c = getopt_long(argc, argv, "ae:L:l:n:p:v", long_options, &option_index);
+		c = getopt_long(argc, argv, "ab:e:L:l:n:p:v", long_options, &option_index);
 		if (c == -1)
 			break;
 		switch (c) {
@@ -1738,6 +1749,15 @@ static void parse_options(int argc, char *argv[], char **lobby_name, char **nick
 			acknowledgments();
 			exit(0);
 			break; /* not reached */
+		case 'b':
+			if (ssgl_resolve_bind_ipv4(optarg, &bind_ipaddr) != 0) {
+				fprintf(stderr,
+					"snis_multiverse: invalid bind address or interface '%s'\n",
+					optarg);
+				exit(1);
+			}
+			inet_ntop(AF_INET, &bind_ipaddr, bind_ip_str, sizeof(bind_ip_str));
+			break;
 		case 'e':
 			exempt_snis_server(optarg);
 			break;
@@ -1853,6 +1873,7 @@ static void start_snis_server(char *starsystem_name)
 	char snis_server_location[PATH_MAX];
 	char upper_snis_server_location[PATH_MAX];
 	char snis_server_port_range[100];
+	char snis_server_bind_opt[64] = "";
 	int rc;
 	char *snis_log_dir = getenv("SNIS_LOG_DIR");
 	if (!snis_log_dir)
@@ -1864,11 +1885,15 @@ static void start_snis_server(char *starsystem_name)
 	bindir = get_snis_bin_dir();
 	snprintf(snis_server_port_range, sizeof(snis_server_port_range), "-r %d:%d",
 			snis_server_port_min, snis_server_port_max);
+	if (bind_ipaddr != 0)
+		snprintf(snis_server_bind_opt, sizeof(snis_server_bind_opt), "--bind %s",
+			bind_ip_str);
 	snprintf(cmd, sizeof(cmd) - 1,
-			"%s/snis_server -l %s -L %s -m %s -s %s %s %s > %s/snis_server.%s.log 2>&1 &", bindir,
+			"%s/snis_server -l %s -L %s -m %s -s %s %s %s %s > %s/snis_server.%s.log 2>&1 &", bindir,
 			lobby, upper_snis_server_location, location, snis_server_location,
 			allow_remote_networks ? "--allow-remote-networks" : "",
 			snis_server_port_min > -1 ? snis_server_port_range : "",
+			snis_server_bind_opt,
 			snis_log_dir, starsystem_name);
 
 	fprintf(stderr, "snis_multiverse: STARTING SNIS SERVER for %s\n", starsystem_name);
@@ -2467,15 +2492,23 @@ int main(int argc, char *argv[])
 	 * refreshes all local IPv4 addresses on every heartbeat.
 	 */
 	memset(&gameserver, 0, sizeof(gameserver));
-	naddrs = ssgl_get_local_ipv4_addrs(addrs, SSGL_MAX_IPADDRS);
-	fprintf(stderr, "snis_multiverse: Starting to run on port %d (local IPs:", listener_port);
-	for (i = 0; i < naddrs; i++) {
-		char ip_str[INET_ADDRSTRLEN];
+	if (bind_ipaddr != 0) {
+		gameserver.ipaddr = bind_ipaddr;
+		gameserver.ipaddrs[0] = bind_ipaddr;
+		gameserver.nipaddrs = 1;
+		fprintf(stderr, "snis_multiverse: Starting to run on %s:%d (pinned)\n",
+			bind_ip_str, listener_port);
+	} else {
+		naddrs = ssgl_get_local_ipv4_addrs(addrs, SSGL_MAX_IPADDRS);
+		fprintf(stderr, "snis_multiverse: Starting to run on port %d (local IPs:", listener_port);
+		for (i = 0; i < naddrs; i++) {
+			char ip_str[INET_ADDRSTRLEN];
 
-		inet_ntop(AF_INET, &addrs[i], ip_str, sizeof(ip_str));
-		fprintf(stderr, "%s%s", i == 0 ? " " : ", ", ip_str);
+			inet_ntop(AF_INET, &addrs[i], ip_str, sizeof(ip_str));
+			fprintf(stderr, "%s%s", i == 0 ? " " : ", ", ip_str);
+		}
+		fprintf(stderr, ")\n");
 	}
-	fprintf(stderr, ")\n");
 	gameserver.port = htons(listener_port);
 
 	snprintf(gameserver.server_nickname, sizeof(gameserver.server_nickname) - 1, "%s", nick);

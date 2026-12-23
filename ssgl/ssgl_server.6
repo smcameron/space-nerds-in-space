@@ -3,6 +3,7 @@
 ssgl_server \- Super Simple Game Lobby server 
 .SH SYNOPSIS
 .B ssgl_server
+[ \fB\-b\fR|\fB\-\-bind\fR \fIip|iface\fR ] [ \fB\-\-find\-ip\-address\fR ]
 .SH DESCRIPTION
 .\" Add any additional description here
 .warn 511
@@ -16,9 +17,21 @@ identifying the "gamelobby" service at tcp and udp port number 2914.
 gamelobby	2914/tcp
 gamelobby	2914/udp
 .DE
-.SH Options:
+.PP
+By default, ssgl_server listens on all IPv4 interfaces, broadcasts lobby
+announcements on every broadcast-capable IPv4 interface advertising that
+interface's own address, and ranks each registered game server's advertised
+addresses per querying client so multi-homed hosts work without configuration.
+.SH OPTIONS
 .TP
-\fBnone\fR
+\fB\-b\fR, \fB\-\-bind\fR \fIip|iface\fR
+Bind the listening TCP socket and restrict UDP lobby broadcasts to the
+specified IPv4 address or local network interface name (for example,
+\fB192.168.50.1\fR or \fBeth1\fR).
+.TP
+\fB\-\-find\-ip\-address\fR
+Print a detected local IPv4 address (falling back to 127.0.0.1 if no
+non-loopback IPv4 interface is up) and exit.
 .SH FILES
 .PP
 /etc/services -- to identify the gamelobby service port number
@@ -32,40 +45,6 @@ will be looked up via getaddrinfo(), and if that fails, it will fall
 back to using 2914/tcp and 2914/udp.  However if SSGL_PORT is set to
 a numeric decimal port number, that will be used for tcp and udp port
 numbers instead.
-.PP
-SSGL_PRIMARY_IP_PROBE_ADDR
-.PP
-Address used to probe for the host's "primary" IP address. By default,
-this is 8.8.8.8.  Note: No packets are transmitted to this address.
-.PP
-ssgl_server and clients of ssgl_server need to know "the IP address" of the host
-they run on so they can communicate this to ssgl_lobby.  This is more complicated
-than it might at first seem, because a host may have multiple IP addresses, and
-the lobby host might be accessible via localhost, but telling the lobby that the
-IP address is 127.0.0.1 is not useful, so we need a way to get the "primary" IP
-address.  So we do that by constructing a datagram socket connected to 8.8.8.8,
-Google's DNS server (because it is a datagram socket, no packets are transmitted
-in forging this "connection"), then using getsockname(2) to figure out the IP address
-(network interface) that our host would use to transmit, if we did
-transmit (which we don't).  So far so good.
-.PP
-However, some people want to run on a private network that does not
-have any connection to the internet, or have a multi-homed host, and want
-to use an internal network interface rather than an external network.
-In such a case, connect(2) may fail (e.g. no route to 8.8.8.8),
-and ssgl_get_primary_host_ip_addr() returns 0.0.0.0, which is duly registered
-with the lobby, but is useless for actually connecting.  Or connect(2) may
-succeed, but use the "wrong" interface. So to accomodate
-such scenarios, a probe address other than 8.8.8.8 may be specified
-for use in determining the primary network interface, e.g. 192.168.1.1
-For example:
-.DI
-.nf
-
-    export SSGL_PRIMARY_IP_PROBE_ADDR=192.168.1.1
-
-.fi
-.DE
 .SH SEE ALSO
 snis_server(6), snis_client(6)
 .SH GOOD LUCK

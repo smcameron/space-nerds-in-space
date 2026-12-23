@@ -148,18 +148,12 @@ SNIS_ASSET_DIR can cause the program to use a different directory to read
 various assets (models, sounds, etc.) from a different directory allowing
 easy substitution of all art assets.   Default is to use share/snis.
 .PP
-SSGL_PRIMARY_IP_PROBE_ADDR
-If you are on a dual-homed machine with multiple network interfaces on
-multiple networks or on a machine that is on an isolated network that
-can't reach the internet, you may need to use this.  By default
-snis_server assumes that the interface to listen for connections on is
-one that can reach 8.8.8.8 (Google's DNS server).  No packets are
-transmitted to 8.8.8.8, it just queries the routing table to see what
-interface should be used to transmit there if we wanted to.
-If ssgl_server is not reachable by the same interface that can reach
-8.8.8.8, or if there is no interace that can reach 8.8.8.8, then this
-variable can be set to any IP address on the network on which
-ssgl_server is reachable so that the correct network interface is chosen.
+By default, snis_server listens on all interfaces and registers all local
+non-loopback IPv4 addresses with ssgl_server (falling back to 127.0.0.1 if
+no non-loopback interface is up).  To restrict listening and registration
+to a single interface or IPv4 address, pass \fB\-b\fR|\fB\-\-bind\fR
+\fIip|iface\fR (for example, \fB\-\-bind eth1\fR or
+\fB\-\-bind 192.168.50.1\fR).
 .SH SEE ALSO
 .PP
 snis_client(6), ssgl_server(6), snis_multiverse(6), snis-console(6), lsssgl(1).

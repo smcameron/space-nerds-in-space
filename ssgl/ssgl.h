@@ -99,7 +99,6 @@ GLOBAL int ssgl_recv_game_servers(int sock,
 
 GLOBAL void ssgl_sleep(int seconds); /* just a thread safe sleep implemented by nanosleep w/ retries */
 GLOBAL void ssgl_msleep(int milliseconds); /* just a thread safe sleep implemented by nanosleep w/ retries */
-GLOBAL int ssgl_get_primary_host_ip_addr(uint32_t *ipaddr);
 GLOBAL int ssgl_get_lobby_list(struct ssgl_lobby_descriptor[], int *maxlobbies);
 
 #define SSGL_INFO 1

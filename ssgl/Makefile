@@ -69,11 +69,11 @@ MYCFLAGS=${DEBUGFLAG} ${OPTIMIZEFLAG} --pedantic -Wall -Wvla ${STOP_ON_WARN} -pt
 	${COMPSPECCFLAGS} -Wstrict-prototypes
 
 SERVEROBJS=ssgl_sanitize.o ssgl_sleep.o ssgl_addrs.o \
-	ssgl_socket_io.o ssgl_log.o ssgl_get_primary_host_ip_addr.o ssgl_get_gamelobby_port.o \
+	ssgl_socket_io.o ssgl_log.o ssgl_get_gamelobby_port.o \
 	ssgl_string.o
 
 ARCHIVEOBJS=ssgl_sleep.o ssgl_sanitize.o ssgl_addrs.o ssgl_recv_game_servers.o \
-		ssgl_connect_to_lobby.o ssgl_socket_io.o ssgl_get_primary_host_ip_addr.o \
+		ssgl_connect_to_lobby.o ssgl_socket_io.o \
 		ssgl_register_gameserver.o ssgl_log.o ssgl_register_for_bcast_packet.o \
 		ssgl_get_gamelobby_port.o ssgl_string.o
 
@@ -87,7 +87,6 @@ SRCS = ssgl_addrs.c \
 	ssgl_connect_to_lobby.c \
 	ssgl_gameclient_example.c \
 	ssgl_gameserver_example.c \
-	ssgl_get_primary_host_ip_addr.c \
 	ssgl_recv_game_servers.c \
 	ssgl_register_gameserver.c \
 	ssgl_sanitize.c \
@@ -133,9 +132,6 @@ ssgl_recv_game_servers.o:	ssgl_recv_game_servers.c ssgl.h ssgl_sanitize.h
 	$(Q)$(COMPILE)
 
 ssgl_register_gameserver.o:	ssgl_register_gameserver.c ssgl.h ssgl_addrs.h ssgl_protocol_id.h
-	$(Q)$(COMPILE)
-
-ssgl_get_primary_host_ip_addr.o:	ssgl_get_primary_host_ip_addr.c ssgl.h
 	$(Q)$(COMPILE)
 
 ssgl_connect_to_lobby.o:	ssgl_connect_to_lobby.c ssgl.h ssgl_protocol_id.h

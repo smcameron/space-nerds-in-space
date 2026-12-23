@@ -601,7 +601,7 @@ COMMONOBJS=$(patsubst %,$(OD)/%,${_COMMONOBJS}) $(OD)/mikktspace.o
 # ssgl_connect_to_lobby.c and ssgl_socket_io.c, and a browser never registers
 # a game server with the lobby.
 _SSGLWEBOBJS=ssgl_sleep.o ssgl_sanitize.o ssgl_addrs.o ssgl_recv_game_servers.o \
-		ssgl_get_primary_host_ip_addr.o ssgl_log.o ssgl_get_gamelobby_port.o ssgl_string.o
+		ssgl_log.o ssgl_get_gamelobby_port.o ssgl_string.o
 SSGL=$(OD)/libssglclient.a
 LIBS=${SSGL} -lm ${PNGLIBS}
 _CLIENTOBJS+=snis_web_stubs.o snis_web_ssgl.o

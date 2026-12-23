@@ -24,7 +24,6 @@
 static const struct snis_process_options default_options = {
 	.ssgl_server = {
 		.port = 2914, /* host byte order */
-		.primary_ip_probe_addr = 0,
 	},
 	.snis_multiverse = {
 		.autowrangle = 1,

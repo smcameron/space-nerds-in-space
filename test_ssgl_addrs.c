@@ -370,6 +370,30 @@ static void test_staggered_connect(void)
 	close(listen_fd);
 }
 
+static void test_resolve_bind_ipv4(void)
+{
+	uint32_t addr = 0;
+
+	check_int("bind valid 127.0.0.1",
+		ssgl_resolve_bind_ipv4("127.0.0.1", &addr), 0);
+	check_addr_at("bind valid 127.0.0.1", &addr, 1, 0, "127.0.0.1");
+
+	check_int("bind valid 192.168.50.1",
+		ssgl_resolve_bind_ipv4("192.168.50.1", &addr), 0);
+	check_addr_at("bind valid 192.168.50.1", &addr, 1, 0, "192.168.50.1");
+
+	check_int("bind empty", ssgl_resolve_bind_ipv4("", &addr), -1);
+	check_int("bind 0.0.0.0", ssgl_resolve_bind_ipv4("0.0.0.0", &addr), -1);
+	check_int("bind 255.255.255.255",
+		ssgl_resolve_bind_ipv4("255.255.255.255", &addr), -1);
+	check_int("bind 224.0.0.1", ssgl_resolve_bind_ipv4("224.0.0.1", &addr), -1);
+	check_int("bind nonexistent iface",
+		ssgl_resolve_bind_ipv4("no_such_iface_xyz99", &addr), -1);
+
+	if (ssgl_resolve_bind_ipv4("lo", &addr) == 0)
+		check_addr_at("bind lo", &addr, 1, 0, "127.0.0.1");
+}
+
 int main(void)
 {
 	test_helpers();
@@ -377,6 +401,7 @@ int main(void)
 	test_rank_for_client();
 	test_build_connect_candidates();
 	test_staggered_connect();
+	test_resolve_bind_ipv4();
 
 	printf("test_ssgl_addrs: %d tests, %d failed\n", total_tests, tests_failed);
 	return tests_failed ? 1 : 0;

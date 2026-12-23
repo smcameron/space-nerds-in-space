@@ -189,6 +189,48 @@ int ssgl_get_local_ipv4_addrs(uint32_t *addrs, int max_addrs)
 	return n;
 }
 
+int ssgl_resolve_bind_ipv4(const char *spec, uint32_t *out_ipaddr)
+{
+	struct in_addr addr;
+
+	if (!spec || !spec[0] || !out_ipaddr)
+		return -1;
+
+	if (inet_pton(AF_INET, spec, &addr) == 1) {
+		if (!ssgl_ipv4_is_valid_host_addr(addr.s_addr))
+			return -1;
+		*out_ipaddr = addr.s_addr;
+		return 0;
+	}
+
+#ifndef __EMSCRIPTEN__
+	{
+		struct ifaddrs *ifaddr, *a;
+
+		if (getifaddrs(&ifaddr) < 0)
+			return -1;
+		for (a = ifaddr; a; a = a->ifa_next) {
+			uint32_t ip;
+
+			if (!a->ifa_name || strcmp(a->ifa_name, spec) != 0)
+				continue;
+			if (!a->ifa_addr || a->ifa_addr->sa_family != AF_INET)
+				continue;
+			if (!(a->ifa_flags & IFF_UP))
+				continue;
+			ip = ((struct sockaddr_in *) a->ifa_addr)->sin_addr.s_addr;
+			if (!ssgl_ipv4_is_valid_host_addr(ip))
+				continue;
+			*out_ipaddr = ip;
+			freeifaddrs(ifaddr);
+			return 0;
+		}
+		freeifaddrs(ifaddr);
+	}
+#endif
+	return -1;
+}
+
 int ssgl_rank_addrs_for_client(uint32_t *out_addrs, int max_out,
 				const uint32_t *server_addrs, int nserver_addrs,
 				uint32_t server_real_ip, int same_host_as_lobby,

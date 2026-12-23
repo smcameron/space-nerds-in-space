@@ -267,6 +267,7 @@ static int ntransport_contracts = 0;
 static int local_net_connections_only = 1; /* tweakable */
 static int no_lobby = 0;
 static int NAT_ghetto_mode = 0;
+static uint32_t bind_ipaddr = 0; /* network byte order; 0 = all interfaces */
 
 static struct multiverse_server_info {
 	int sock;			/* Socket to the snis_multiverse process */
@@ -29687,15 +29688,24 @@ static void *listener_thread_fn(__attribute__((unused)) void *unused)
 		snis_log(SNIS_INFO, "Trying port %d\n", port);
 		snprintf(portstr, sizeof(portstr), "%d", port);
 		memset(&hints, 0, sizeof(struct addrinfo));
-		hints.ai_family = AF_UNSPEC;    /* Allow IPv4 or IPv6 */
 		hints.ai_socktype = SOCK_STREAM;
-		hints.ai_flags = AI_PASSIVE | AI_NUMERICSERV;    /* For wildcard IP address */
 		hints.ai_protocol = 0;          /* Any protocol */
 		hints.ai_canonname = NULL;
 		hints.ai_addr = NULL;
 		hints.ai_next = NULL;
 
-		s = getaddrinfo(NULL, portstr, &hints, &result);
+		if (bind_ipaddr != 0) {
+			char bind_str[INET_ADDRSTRLEN];
+
+			inet_ntop(AF_INET, &bind_ipaddr, bind_str, sizeof(bind_str));
+			hints.ai_family = AF_INET;
+			hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+			s = getaddrinfo(bind_str, portstr, &hints, &result);
+		} else {
+			hints.ai_family = AF_UNSPEC;    /* Allow IPv4 or IPv6 */
+			hints.ai_flags = AI_PASSIVE | AI_NUMERICSERV;    /* For wildcard IP address */
+			s = getaddrinfo(NULL, portstr, &hints, &result);
+		}
 		if (s != 0) {
 			snis_log(SNIS_ERROR, "getaddrinfo: %s\n", gai_strerror(s));
 			exit(EXIT_FAILURE);
@@ -29723,6 +29733,7 @@ static void *listener_thread_fn(__attribute__((unused)) void *unused)
 					rc, errno, strerror(errno));
 			close(rendezvous);
 		}
+		freeaddrinfo(result);
 		if (rp != NULL)
 			break;
 	}
@@ -30124,18 +30135,29 @@ static void register_with_game_lobby(char *lobbyhost, int port,
 	strlcpy(gs.location, location, 20);
 	strcpy(gs.game_type, "SNIS");
 
-	/* Leave ipaddr/nipaddrs zero so ssgl_register_gameserver() dynamically
-	 * refreshes all local IPv4 addresses on every heartbeat.
-	 */
-	naddrs = ssgl_get_local_ipv4_addrs(addrs, SSGL_MAX_IPADDRS);
-	fprintf(stderr, "%s: Registering port %d (local IPs:", logprefix(), port);
-	for (i = 0; i < naddrs; i++) {
+	if (bind_ipaddr != 0) {
 		char ip_str[INET_ADDRSTRLEN];
 
-		inet_ntop(AF_INET, &addrs[i], ip_str, sizeof(ip_str));
-		fprintf(stderr, "%s%s", i == 0 ? " " : ", ", ip_str);
+		gs.ipaddr = bind_ipaddr;
+		gs.ipaddrs[0] = bind_ipaddr;
+		gs.nipaddrs = 1;
+		inet_ntop(AF_INET, &bind_ipaddr, ip_str, sizeof(ip_str));
+		fprintf(stderr, "%s: Registering pinned IP/port %s:%d\n",
+			logprefix(), ip_str, port);
+	} else {
+		/* Leave ipaddr/nipaddrs zero so ssgl_register_gameserver() dynamically
+		 * refreshes all local IPv4 addresses on every heartbeat.
+		 */
+		naddrs = ssgl_get_local_ipv4_addrs(addrs, SSGL_MAX_IPADDRS);
+		fprintf(stderr, "%s: Registering port %d (local IPs:", logprefix(), port);
+		for (i = 0; i < naddrs; i++) {
+			char ip_str[INET_ADDRSTRLEN];
+
+			inet_ntop(AF_INET, &addrs[i], ip_str, sizeof(ip_str));
+			fprintf(stderr, "%s%s", i == 0 ? " " : ", ", ip_str);
+		}
+		fprintf(stderr, ")\n");
 	}
-	fprintf(stderr, ")\n");
 	if (ssgl_register_gameserver(lobbyhost, &gs, &lobbythread, &nclients))
 		snis_log(SNIS_WARN, "Game server registration failed.\n");
 	else
@@ -30147,7 +30169,7 @@ static void usage(void)
 {
 	fprintf(stderr, "snis_server: usage:\n");
 	fprintf(stderr, "snis_server -l lobbyhost -L location \\\n"
-			"          [ -m multiverse-location ] [ -n servernick ]\n");
+			"          [ -b|--bind ip|iface ] [ -m multiverse-location ] [ -n servernick ]\n");
 	fprintf(stderr, "snis_server --acknowledgments\n");
 	fprintf(stderr, "For example: snis_server -l lobbyserver -g 'steves game' -n zuul -L Houston\n");
 	exit(0);
@@ -34377,6 +34399,7 @@ static void init_natural_language_system(void)
 static struct option long_options[] = {
 	{ "acknowledgments", no_argument, NULL, OPT_ACKNOWLEDGMENTS },
 	{ "acknowledgements", no_argument, NULL, OPT_ACKNOWLEDGMENTS },
+	{ "bind", required_argument, NULL, 'b' },
 	{ "enable-enscript", no_argument, NULL, 'e' },
 	{ "help", no_argument, NULL, 'h' },
 	{ "lobbyhost", required_argument, NULL, 'l' },
@@ -34476,7 +34499,7 @@ static void process_options(int argc, char *argv[])
 
 	while (1) {
 		int option_index;
-		c = getopt_long(argc, argv, "eghL:l:m:n:p:r:s:tv", long_options, &option_index);
+		c = getopt_long(argc, argv, "b:eghL:l:m:n:p:r:s:tv", long_options, &option_index);
 		if (c == -1)
 			break;
 		switch (c) {
@@ -34484,6 +34507,14 @@ static void process_options(int argc, char *argv[])
 			acknowledgments();
 			exit(0);
 			break; /* not reached */
+		case 'b':
+			if (ssgl_resolve_bind_ipv4(optarg, &bind_ipaddr) != 0) {
+				fprintf(stderr,
+					"snis_server: invalid bind address or interface '%s'\n",
+					optarg);
+				exit(1);
+			}
+			break;
 		case 'e':
 			lua_enscript_enabled = 1;
 			fprintf(stderr, "WARNING: lua enscript enabled!\n");

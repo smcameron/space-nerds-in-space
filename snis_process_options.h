@@ -4,7 +4,6 @@
 struct snis_process_options {
 	struct ssgl_server_options {
 		unsigned short port;
-		int primary_ip_probe_addr;
 	} ssgl_server;
 	struct snis_multiverse_options {
 		char autowrangle;
