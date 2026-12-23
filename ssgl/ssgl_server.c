@@ -43,6 +43,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 #include <signal.h>
 
 #include "ssgl.h"
+#include "ssgl_addrs.h"
 #include "ssgl_sanitize.h"
 #include "ssgl_socket_io.h"
 #include "ssgl_protocol_id.h"
@@ -137,16 +138,27 @@ static void fill_trailing_zeroes(char *buf, int bufsize)
 
 static int sanitize_game_server_entry(struct ssgl_game_server *gs)
 {
-	/* If any bytes of the IP address are 255, reject.
-	 * Do not want to get tricked into broadcasting.
-	 */
-	unsigned char *x = (unsigned char *) &gs->ipaddr;
+	int i;
 
-	if (x[0] == 0xff || x[1] == 0xff ||
-		x[2] == 0xff || x[3] == 0xff)
+	if (gs->nipaddrs > SSGL_MAX_IPADDRS)
 		return -1;
+	if (gs->ipaddr != 0 && !ssgl_ipv4_is_valid_host_addr(gs->ipaddr))
+		return -1;
+	for (i = 0; i < gs->nipaddrs; i++) {
+		if (!ssgl_ipv4_is_valid_host_addr(gs->ipaddrs[i]))
+			return -1;
+	}
+	for (i = gs->nipaddrs; i < SSGL_MAX_IPADDRS; i++)
+		gs->ipaddrs[i] = 0;
 
-	/* Make sure all the strings are null terminated and that the 
+	if (gs->nipaddrs == 0 && gs->ipaddr != 0) {
+		gs->ipaddrs[0] = gs->ipaddr;
+		gs->nipaddrs = 1;
+	}
+	if (gs->nipaddrs > 0 && gs->ipaddr == 0)
+		gs->ipaddr = gs->ipaddrs[0];
+
+	/* Make sure all the strings are null terminated and that the
 	 * characters following the terminating NULL are also zeroed.
 	 */
 
@@ -155,8 +167,8 @@ static int sanitize_game_server_entry(struct ssgl_game_server *gs)
 	fill_trailing_zeroes(gs->server_nickname, sizeof(gs->server_nickname));
 	fill_trailing_zeroes(gs->protocol_version, sizeof(gs->protocol_version));
 	fill_trailing_zeroes(gs->location, sizeof(gs->location));
-	
-	return 0;	
+
+	return 0;
 }
 
 static void update_expiration(int entry)
@@ -182,12 +194,9 @@ static void service_game_server(int connection, struct service_thread_info *thre
 	int rc;
 	int i;
 	struct ssgl_game_server gs;
-#if 0
-	struct sockaddr peer;
-	struct sockaddr_in *ip4addr;
-	unsigned int addrlen;
-	unsigned char *x;
-#endif
+	struct ssgl_ipv4_iface local_ifaces[64];
+	int nlocal, same_host;
+	uint32_t flags;
 
 	/* Get game server information */
 	rc = ssgl_readsocket(connection, &gs, sizeof(gs));
@@ -197,35 +206,27 @@ static void service_game_server(int connection, struct service_thread_info *thre
 	}
 
 	/* printf("1 gs.game_type = '%s', gs.port = %hu\n",gs.game_type, gs.port); */
-	if (sanitize_game_server_entry(&gs)) { 
+	if (sanitize_game_server_entry(&gs)) {
 		ssgl_log(SSGL_WARN, "Failed to sanitize game server information\n");
 		return;
 	}
-	/* printf("2 gs.game_type = '%s'\n",gs.game_type); */
 
-#if 0
-
-	/* This doesn't work... will return 127.0.0.1 if gameserver is on
-	 * the same host as lobby server.
-	 */
-
-	/* Get the game server's ip addr (don't trust what we were told.) */
-	memset(&gs.ipaddr, 0, sizeof(gs.ipaddr));
-	addrlen = sizeof(peer);
-	rc = getpeername(connection, &peer, &addrlen); 
-	if (rc != 0) {
-		printf("getpeername failed: %s\n", strerror(errno));
+	memcpy(&gs.real_ipaddr, &threadinfo->remote_addr.sin_addr, sizeof(gs.real_ipaddr));
+	if (gs.nipaddrs == 0 && ssgl_ipv4_is_valid_host_addr(gs.real_ipaddr)) {
+		gs.ipaddrs[0] = gs.real_ipaddr;
+		gs.nipaddrs = 1;
+		gs.ipaddr = gs.real_ipaddr;
 	}
-	printf("addrlen = %d\n", addrlen);
-	x = (unsigned char *) &peer;
-	for (i = 0; i < addrlen; i++)
-		printf("%02x ", x[i]);
-	printf("\n");
-	ip4addr = (struct sockaddr_in *) &peer;
-	memcpy(&gs.ipaddr, &ip4addr->sin_addr, sizeof(gs.ipaddr));
-#endif
 
-	/* printf("3 gs.game_type = '%s'\n",gs.game_type); */
+	nlocal = ssgl_get_local_ipv4_ifaces(local_ifaces, 64);
+	if (nlocal < 0)
+		nlocal = 0;
+	same_host = ssgl_ipv4_is_local_host_addr(gs.real_ipaddr, local_ifaces, nlocal);
+	flags = ntohl(gs.flags) & ~SSGL_GS_FLAG_SAME_HOST_AS_LOBBY;
+	if (same_host)
+		flags |= SSGL_GS_FLAG_SAME_HOST_AS_LOBBY;
+	gs.flags = htonl(flags);
+
 	/* Update directory with new info. */
 
 	ssgl_lock();
@@ -233,32 +234,37 @@ static void service_game_server(int connection, struct service_thread_info *thre
 	/* replace with faster algorithm if need be. */
 	for (i = 0; i < ngame_servers; i++) {
 		struct ssgl_game_server *ogs = &game_server[i];
+		int matched = 0;
+
 		/* already present? */
-		if (ogs->port == gs.port &&
+		if (gs.server_id != 0) {
+			if (ogs->server_id == gs.server_id)
+				matched = 1;
+		} else if (ogs->server_id == 0 &&
+			ogs->port == gs.port &&
 			ogs->ipaddr == gs.ipaddr &&
 			memcmp(ogs->game_type, gs.game_type, sizeof(gs.game_type)) == 0 &&
 			memcmp(ogs->game_instance, gs.game_instance, sizeof(gs.game_instance)) == 0 &&
 			memcmp(ogs->server_nickname, gs.server_nickname, sizeof(gs.server_nickname)) == 0 &&
 			memcmp(ogs->protocol_version, gs.protocol_version, sizeof(gs.protocol_version)) == 0 &&
 			memcmp(ogs->location, gs.location, sizeof(gs.location)) == 0) {
-			ogs->nconnections = gs.nconnections;
+			matched = 1;
+		}
+		if (matched) {
+			*ogs = gs;
 			update_expiration(i);
 			goto out;
 		}
 	}
-	/* printf("4 gs.game_type = '%s'\n",gs.game_type); */
 
 	if (ngame_servers >= MAX_GAME_SERVERS) {
 		ssgl_log(SSGL_WARN, "Too many game servers connected, rejecting game server.\n");
 		goto out; /* no room at the inn. */
 	}
 
-	/* printf("5 gs.game_type = '%s'\n",gs.game_type); */
 	/* add the new game server info into the directory... */
-	memcpy(&gs.real_ipaddr, &threadinfo->remote_addr.sin_addr, sizeof(gs.real_ipaddr));
 	game_server[ngame_servers] = gs;
 	update_expiration(ngame_servers);
-	/* printf("6 gs.game_type = '%s'\n",gs.game_type); */
 	ngame_servers++;
 out:
 	ssgl_unlock();
@@ -301,8 +307,34 @@ static void service_game_client(int connection)
 	/* Send the game server directory to the client. */
 	struct ssgl_game_server *directory = NULL;
 	struct ssgl_client_filter filter;
-	int nentries, i, rc, be_nentries;
+	struct ssgl_ipv4_iface local_ifaces[64];
+	struct sockaddr_in peer, local;
+	socklen_t peerlen = sizeof(peer), locallen = sizeof(local);
+	uint32_t client_peer_ip = 0, lobby_local_ip = 0, lobby_local_netmask = 0;
+	int nentries, i, rc, be_nentries, nlocal;
 	char client_ip[100];
+
+	memset(&peer, 0, sizeof(peer));
+	if (getpeername(connection, (struct sockaddr *) &peer, &peerlen) == 0 &&
+		peer.sin_family == AF_INET)
+		client_peer_ip = peer.sin_addr.s_addr;
+
+	memset(&local, 0, sizeof(local));
+	if (getsockname(connection, (struct sockaddr *) &local, &locallen) == 0 &&
+		local.sin_family == AF_INET)
+		lobby_local_ip = local.sin_addr.s_addr;
+
+	if (ssgl_ipv4_is_loopback(lobby_local_ip)) {
+		lobby_local_netmask = htonl(0xff000000u);
+	} else {
+		nlocal = ssgl_get_local_ipv4_ifaces(local_ifaces, 64);
+		for (i = 0; i < nlocal; i++) {
+			if (local_ifaces[i].ipaddr == lobby_local_ip) {
+				lobby_local_netmask = local_ifaces[i].netmask;
+				break;
+			}
+		}
+	}
 
 	get_peer_name(connection, client_ip, sizeof(client_ip));
 	ssgl_log(SSGL_INFO, "ssgl_server: new game client %s\n", client_ip);
@@ -341,6 +373,29 @@ static void service_game_client(int connection)
 		}
 send_the_data:
 		ssgl_unlock();
+
+		for (i = 0; i < nentries; i++) {
+			uint32_t ranked[SSGL_MAX_IPADDRS];
+			int nranked, same_host;
+
+			same_host = (ntohl(directory[i].flags) &
+					SSGL_GS_FLAG_SAME_HOST_AS_LOBBY) != 0;
+			nranked = ssgl_rank_addrs_for_client(ranked, SSGL_MAX_IPADDRS,
+						directory[i].ipaddrs, directory[i].nipaddrs,
+						directory[i].real_ipaddr, same_host,
+						client_peer_ip, lobby_local_ip,
+						lobby_local_netmask);
+			memset(directory[i].ipaddrs, 0, sizeof(directory[i].ipaddrs));
+			if (nranked > 0) {
+				memcpy(directory[i].ipaddrs, ranked,
+					sizeof(ranked[0]) * nranked);
+				directory[i].nipaddrs = (uint8_t) nranked;
+				directory[i].ipaddr = ranked[0];
+			} else {
+				directory[i].nipaddrs = 0;
+				directory[i].ipaddr = 0;
+			}
+		}
 
 		/* printf("ssgl_server: sending client count: %d/%d\n", nentries, ngame_servers); */
 		be_nentries = htonl(nentries);

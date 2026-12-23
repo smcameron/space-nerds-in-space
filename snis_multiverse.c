@@ -62,6 +62,7 @@ persisted in a simple database by snis_multiverse.
 #include "snis_marshal.h"
 #include "quat.h"
 #include "ssgl/ssgl.h"
+#include "ssgl/ssgl_addrs.h"
 #include "snis_log.h"
 #include "snis_socket_io.h"
 #define SNIS_SERVER_DATA 1
@@ -2428,9 +2429,9 @@ static void unignore_sigchld(void)
 int main(int argc, char *argv[])
 {
 	struct ssgl_game_server gameserver;
-	int i, rc;
+	int i, rc, naddrs;
 	pthread_t lobby_thread;
-	struct in_addr ip;
+	uint32_t addrs[SSGL_MAX_IPADDRS];
 
 	print_args(argc, argv);
 	unignore_sigchld();
@@ -2461,12 +2462,20 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "snis_multiverse: start_listener_thread() failed.\n");
 		return -1;
 	}
-	/* Set up the game server structure that we will send to the lobby server. */
+	/* Set up the game server structure that we will send to the lobby server.
+	 * Leave ipaddr/nipaddrs zero so ssgl_register_gameserver() dynamically
+	 * refreshes all local IPv4 addresses on every heartbeat.
+	 */
 	memset(&gameserver, 0, sizeof(gameserver));
-	if (ssgl_get_primary_host_ip_addr(&gameserver.ipaddr) != 0)
-		fprintf(stderr, "snis_multiverse: Failed to get local ip address.\n");
-	ip.s_addr = gameserver.ipaddr;
-	fprintf(stderr, "snis_multiverse: Starting to run on %s:%d\n", inet_ntoa(ip), listener_port);
+	naddrs = ssgl_get_local_ipv4_addrs(addrs, SSGL_MAX_IPADDRS);
+	fprintf(stderr, "snis_multiverse: Starting to run on port %d (local IPs:", listener_port);
+	for (i = 0; i < naddrs; i++) {
+		char ip_str[INET_ADDRSTRLEN];
+
+		inet_ntop(AF_INET, &addrs[i], ip_str, sizeof(ip_str));
+		fprintf(stderr, "%s%s", i == 0 ? " " : ", ", ip_str);
+	}
+	fprintf(stderr, ")\n");
 	gameserver.port = htons(listener_port);
 
 	snprintf(gameserver.server_nickname, sizeof(gameserver.server_nickname) - 1, "%s", nick);

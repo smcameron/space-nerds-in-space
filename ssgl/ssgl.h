@@ -40,10 +40,19 @@ OTHER DEALINGS IN THE SOFTWARE.
 
 #pragma pack(1)
 #define SSGL_LOCATIONSIZE (20)
+#define SSGL_MAX_IPADDRS (16)
+
+#define SSGL_GS_FLAG_SAME_HOST_AS_LOBBY (1u << 0)
+
 struct ssgl_game_server {
-	/* ipaddr and port are both stored in network byte order here, and they are the addresses
-	 * that the client has told us.  They might differ from the real_ipaddr if they connected
-	 * from localhost (real_ipaddr will be 127.0.0.1) or if they are behind NAT.
+	/* ipaddr, real_ipaddr, ipaddrs[], and port are stored in network byte order.
+	 * ipaddrs[0..nipaddrs-1] lists the addresses advertised by the game server;
+	 * when received from ssgl_server, ipaddrs[] is ranked for the querying client
+	 * and ipaddr mirrors ipaddrs[0]. real_ipaddr is the source address observed
+	 * by ssgl_server (useful when the game server is behind NAT). server_id is
+	 * an opaque non-zero per-process ID used to deduplicate heartbeats. flags is
+	 * in network byte order on the wire and converted to host order by
+	 * ssgl_sanitize_game_server_entry().
 	 */
 	uint32_t ipaddr;
 	uint32_t real_ipaddr;
@@ -54,6 +63,10 @@ struct ssgl_game_server {
 	char protocol_version[9];
 	char location[SSGL_LOCATIONSIZE];
 	uint32_t nconnections;
+	uint64_t server_id;		/* opaque non-zero instance ID for deduplication */
+	uint32_t flags;			/* network byte order on wire; host order after sanitize */
+	uint8_t nipaddrs;		/* number of valid entries in ipaddrs[] */
+	uint32_t ipaddrs[SSGL_MAX_IPADDRS]; /* network byte order */
 };
 
 struct ssgl_client_filter {

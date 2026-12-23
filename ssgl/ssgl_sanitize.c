@@ -30,6 +30,7 @@ OTHER DEALINGS IN THE SOFTWARE.
 #include <arpa/inet.h>
 
 #include "ssgl.h"
+#include "ssgl_addrs.h"
 
 #define DEFINE_SSGL_SANITIZE_GLOBALS
 #include "ssgl_sanitize.h"
@@ -46,16 +47,20 @@ static void fill_trailing_zeroes(char *buf, int bufsize)
 
 int ssgl_sanitize_game_server_entry(struct ssgl_game_server *gs)
 {
-	/* If any bytes of the IP address are 255, reject.
-	 * Do not want to get tricked into broadcasting.
-	 */
-	unsigned char *x = (unsigned char *) &gs->ipaddr;
+	int i;
 
-	if (x[0] == 0xff || x[1] == 0xff ||
-		x[2] == 0xff || x[3] == 0xff)
+	if (gs->nipaddrs > SSGL_MAX_IPADDRS)
 		return -1;
+	if (gs->ipaddr != 0 && !ssgl_ipv4_is_valid_host_addr(gs->ipaddr))
+		return -1;
+	for (i = 0; i < gs->nipaddrs; i++) {
+		if (!ssgl_ipv4_is_valid_host_addr(gs->ipaddrs[i]))
+			return -1;
+	}
+	for (i = gs->nipaddrs; i < SSGL_MAX_IPADDRS; i++)
+		gs->ipaddrs[i] = 0;
 
-	/* Make sure all the strings are null terminated and that the 
+	/* Make sure all the strings are null terminated and that the
 	 * characters following the terminating NULL are also zeroed.
 	 */
 
@@ -65,7 +70,8 @@ int ssgl_sanitize_game_server_entry(struct ssgl_game_server *gs)
 	fill_trailing_zeroes(gs->protocol_version, sizeof(gs->protocol_version));
 	fill_trailing_zeroes(gs->location, sizeof(gs->location));
 	gs->nconnections = ntohl(gs->nconnections);
-	
-	return 0;	
+	gs->flags = ntohl(gs->flags);
+
+	return 0;
 }
 

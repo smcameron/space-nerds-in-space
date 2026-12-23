@@ -212,10 +212,18 @@ static void replace_lobby_addresses(struct ssgl_game_server *game_server, int co
 	before = nallowed - j;
 	nallowed = j;
 	for (i = 0; i < count; i++) {
+		int k;
+
 		addr.s_addr = game_server[i].ipaddr;
 		allow_address_locked(addr, ntohs(game_server[i].port), 1);
 		addr.s_addr = game_server[i].real_ipaddr;
 		allow_address_locked(addr, ntohs(game_server[i].port), 1);
+		for (k = 0; k < game_server[i].nipaddrs && k < SSGL_MAX_IPADDRS; k++) {
+			if (game_server[i].ipaddrs[k] == 0)
+				continue;
+			addr.s_addr = game_server[i].ipaddrs[k];
+			allow_address_locked(addr, ntohs(game_server[i].port), 1);
+		}
 	}
 	for (i = 0; i < nallowed; i++)
 		after += allowed[i].from_lobby;

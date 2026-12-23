@@ -6790,7 +6790,6 @@ static void show_lobbyscreen(void)
 		pthread_mutex_lock(&lobby_data_mutex);
 		for (i = 0; i < ngameservers; i++) {
 			unsigned char *x = (unsigned char *) &lobby_game_server[i].ipaddr;
-			unsigned char *y = (unsigned char *) &lobby_game_server[i].real_ipaddr;
 			if (lobbylast1clickx > txx(30) && lobbylast1clickx < txx(700) &&
 				lobbylast1clicky > txy(100) + (-0.5 + i) * LINEHEIGHT &&
 				lobbylast1clicky < txy(100) + (0.5 + i) * LINEHEIGHT) {
@@ -6811,14 +6810,18 @@ static void show_lobbyscreen(void)
 				lobby_selected_server = 0;
 			}
 			 
-			snprintf(msg, sizeof(msg), "%hhu.%hhu.%hhu.%hhu/%hhu.%hhu.%hhu.%hhu/%hu",
+			if (lobby_game_server[i].nipaddrs > 1) {
+				snprintf(msg, sizeof(msg), "%hhu.%hhu.%hhu.%hhu/%hu (+%u)",
 					x[0], x[1], x[2], x[3],
-					y[0], y[1], y[2], y[3],
+					ntohs(lobby_game_server[i].port),
+					(unsigned int) (lobby_game_server[i].nipaddrs - 1));
+			} else {
+				snprintf(msg, sizeof(msg), "%hhu.%hhu.%hhu.%hhu/%hu",
+					x[0], x[1], x[2], x[3],
 					ntohs(lobby_game_server[i].port));
+			}
 
-			/* Check if the IP address we have is bogus.  This can happen if
-			 * ssgl_get_primary_ip_addr() fails.
-			 */
+			/* Highlight a bogus 0.0.0.0 server address. */
 			if (x[0] == 0 && x[1] == 0 && x[2] == 0 && x[3] == 0) {
 				/* Bogus IP addr. Make it blink orange/red */
 				if (timer & 0x04)

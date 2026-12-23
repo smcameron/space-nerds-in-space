@@ -126,28 +126,28 @@ ssgl_socket_io.o:	ssgl_socket_io.c
 ssgl_addrs.o:	ssgl_addrs.c ssgl_addrs.h
 	$(Q)$(COMPILE)
 
-ssgl_sanitize.o:	ssgl_sanitize.c ssgl_sanitize.h
+ssgl_sanitize.o:	ssgl_sanitize.c ssgl_sanitize.h ssgl.h ssgl_addrs.h
 	$(Q)$(COMPILE)
 
-ssgl_recv_game_servers.o:	ssgl_recv_game_servers.c
+ssgl_recv_game_servers.o:	ssgl_recv_game_servers.c ssgl.h ssgl_sanitize.h
 	$(Q)$(COMPILE)
 
-ssgl_register_gameserver.o:	ssgl_register_gameserver.c
+ssgl_register_gameserver.o:	ssgl_register_gameserver.c ssgl.h ssgl_addrs.h ssgl_protocol_id.h
 	$(Q)$(COMPILE)
 
-ssgl_get_primary_host_ip_addr.o:	ssgl_get_primary_host_ip_addr.c
+ssgl_get_primary_host_ip_addr.o:	ssgl_get_primary_host_ip_addr.c ssgl.h
 	$(Q)$(COMPILE)
 
-ssgl_connect_to_lobby.o:	ssgl_connect_to_lobby.c
+ssgl_connect_to_lobby.o:	ssgl_connect_to_lobby.c ssgl.h ssgl_protocol_id.h
 	$(Q)$(COMPILE)
 
 ssgl_string.o:	ssgl_string.c ssgl_string.h Makefile
 	$(Q)$(COMPILE)
 
-ssgl_register_for_bcast_packet.o: ssgl_register_for_bcast_packet.c
+ssgl_register_for_bcast_packet.o: ssgl_register_for_bcast_packet.c ssgl.h
 	$(Q)$(COMPILE)
 
-ssgl_server.o:	ssgl_server.c ${SERVEROBJS}
+ssgl_server.o:	ssgl_server.c ssgl.h ssgl_addrs.h ssgl_protocol_id.h ssgl_sanitize.h ${SERVEROBJS}
 	$(Q)$(COMPILE)
 
 ssgl_server:	ssgl_server.o

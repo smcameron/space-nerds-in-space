@@ -127,19 +127,32 @@ int main(int argc, char *argv[])
 		printf("-----------------------------------------------------------------------------------------------------------------------------\n");
 		for (i = 0; i < game_server_count; i++) {
 			unsigned char *x = (unsigned char *) &game_server[i].ipaddr;
-			unsigned char *y = (unsigned char *) &game_server[i].real_ipaddr;
 			char ipaddr_and_port[100];
-			snprintf(ipaddr_and_port, sizeof(ipaddr_and_port), "%d.%d.%d.%d/%d.%d.%d.%d/%d",
+			const char *local_tag = "";
+
+			if (game_server[i].flags & SSGL_GS_FLAG_SAME_HOST_AS_LOBBY)
+				local_tag = " [local]";
+			if (game_server[i].nipaddrs > 1) {
+				snprintf(ipaddr_and_port, sizeof(ipaddr_and_port),
+					"%hhu.%hhu.%hhu.%hhu/%hu (+%u)%s",
 					x[0], x[1], x[2], x[3],
-					y[0], y[1], y[2], y[3],
-					ntohs(game_server[i].port));
+					ntohs(game_server[i].port),
+					(unsigned int) (game_server[i].nipaddrs - 1),
+					local_tag);
+			} else {
+				snprintf(ipaddr_and_port, sizeof(ipaddr_and_port),
+					"%hhu.%hhu.%hhu.%hhu/%hu%s",
+					x[0], x[1], x[2], x[3],
+					ntohs(game_server[i].port),
+					local_tag);
+			}
 			printf("%40s %15s %20s %15s %20s %10s\n", ipaddr_and_port,
 				game_server[i].game_type,
 				game_server[i].game_instance,
 				game_server[i].server_nickname,
 				game_server[i].location,
 				game_server[i].protocol_version);
-				
+
 		}
 		printf("\n");	
 		if (game_server_count > 0)

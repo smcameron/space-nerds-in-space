@@ -63,6 +63,7 @@
 #include "mtwist.h"
 #include "build_bug_on.h"
 #include "ssgl/ssgl.h"
+#include "ssgl/ssgl_addrs.h"
 #include "snis_version.h"
 #include "snis_ship_type.h"
 #include "snis_faction.h"
@@ -30107,41 +30108,37 @@ static void register_with_game_lobby(char *lobbyhost, int port,
 	char *servernick, char *gameinstance, char *location)
 {
 	struct ssgl_game_server gs;
-	struct in_addr ip;
-	char *v;
+	uint32_t addrs[SSGL_MAX_IPADDRS];
+	int naddrs, i;
 
 	memset(&gs, 0, sizeof(gs));
 	snis_log(SNIS_INFO, "port = %hu\n", port);
 	gs.port = htons(port);
 	snis_log(SNIS_INFO, "gs.port = %hu\n", gs.port);
-		
+
 	strlcpy(gs.server_nickname, servernick, 15);
 	strlcpy(gs.protocol_version, SNIS_PROTOCOL_VERSION, sizeof(gs.protocol_version));
 	strlcpy(gs.game_instance, gameinstance, 20);
 	strlcpy(gs.location, location, 20);
 	strcpy(gs.game_type, "SNIS");
 
-	if (ssgl_get_primary_host_ip_addr(&gs.ipaddr) != 0) {
-		snis_log(SNIS_WARN, "Failed to get local IP address.\n");
-		fprintf(stderr, "%s: Failed to get local IP address.\n", logprefix());
-		v = getenv("SSGL_PRIMARY_IP_PROBE_ADDR");
-		if (!v)
-			fprintf(stderr,
-				"%s: You may need to set SSGL_PRIMARY_IP_PROBE_ADDR environment variable\n",
-				logprefix());
-		else
-			fprintf(stderr,
-				"%s: You may have set SSGL_PRIMARY_IP_PROBE_ADDR incorrectly (currently '%s')\n",
-				logprefix(), v);
-		exit(1); /* No point in continuing, since we have no IP address to register with the lobby. */
+	/* Leave ipaddr/nipaddrs zero so ssgl_register_gameserver() dynamically
+	 * refreshes all local IPv4 addresses on every heartbeat.
+	 */
+	naddrs = ssgl_get_local_ipv4_addrs(addrs, SSGL_MAX_IPADDRS);
+	fprintf(stderr, "%s: Registering port %d (local IPs:", logprefix(), port);
+	for (i = 0; i < naddrs; i++) {
+		char ip_str[INET_ADDRSTRLEN];
+
+		inet_ntop(AF_INET, &addrs[i], ip_str, sizeof(ip_str));
+		fprintf(stderr, "%s%s", i == 0 ? " " : ", ", ip_str);
 	}
-	ip.s_addr = gs.ipaddr;
-	fprintf(stderr, "%s: Registering IP/port as %s:%d\n", logprefix(), inet_ntoa(ip), port);
+	fprintf(stderr, ")\n");
 	if (ssgl_register_gameserver(lobbyhost, &gs, &lobbythread, &nclients))
 		snis_log(SNIS_WARN, "Game server registration failed.\n");
-	else	
+	else
 		snis_log(SNIS_INFO, "Game server registered.\n");
-	return;	
+	return;
 }
 
 static void usage(void)
