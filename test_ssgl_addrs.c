@@ -394,6 +394,249 @@ static void test_resolve_bind_ipv4(void)
 		check_addr_at("bind lo", &addr, 1, 0, "127.0.0.1");
 }
 
+static struct ssgl_ipaddr ipa(const char *s)
+{
+	struct ssgl_ipaddr a;
+
+	if (ssgl_ipaddr_from_str(s, &a) != 0) {
+		fprintf(stderr, "invalid test dual-stack IP '%s'\n", s);
+		exit(1);
+	}
+	return a;
+}
+
+static struct ssgl_ipaddr ipm6(const char *s)
+{
+	struct ssgl_ipaddr a;
+	struct in6_addr a6;
+
+	memset(&a, 0, sizeof(a));
+	if (inet_pton(AF_INET6, s, &a6) != 1) {
+		fprintf(stderr, "invalid test IPv6 netmask '%s'\n", s);
+		exit(1);
+	}
+	a.family = SSGL_AF_IPV6;
+	memcpy(a.addr, a6.s6_addr, 16);
+	return a;
+}
+
+static void check_ipaddr_at(const char *name, const struct ssgl_ipaddr *list, int n,
+			int idx, const char *expected_str)
+{
+	char got_str[INET6_ADDRSTRLEN];
+	struct ssgl_ipaddr expected = ipa(expected_str);
+
+	total_tests++;
+	if (idx >= n) {
+		fprintf(stderr, "FAIL %s[%d]: index out of range (n=%d), expected %s\n",
+			name, idx, n, expected_str);
+		tests_failed++;
+		return;
+	}
+	if (!ssgl_ipaddr_equal(&list[idx], &expected)) {
+		ssgl_ipaddr_to_str(&list[idx], got_str, sizeof(got_str));
+		fprintf(stderr, "FAIL %s[%d]: got %s, expected %s\n",
+			name, idx, got_str, expected_str);
+		tests_failed++;
+	}
+}
+
+static void test_dual_stack_helpers(void)
+{
+	struct ssgl_ipaddr a, b, mask;
+	struct sockaddr_in6 sin6;
+	uint32_t scope = 0;
+	uint16_t port = 0;
+	char buf[INET6_ADDRSTRLEN + 16];
+
+	a = ipa("192.168.50.1");
+	check_int("ipa v4 family", a.family, SSGL_AF_IPV4);
+	check_int("ipa v4 hostport",
+		ssgl_ipaddr_to_hostport(&a, 2914, buf, sizeof(buf)), 0);
+	check_int("ipa v4 hostport str", strcmp(buf, "192.168.50.1:2914"), 0);
+
+	a = ipa("[2001:db8::1]");
+	check_int("ipa v6 family", a.family, SSGL_AF_IPV6);
+	check_int("ipa v6 hostport",
+		ssgl_ipaddr_to_hostport(&a, 2914, buf, sizeof(buf)), 0);
+	check_int("ipa v6 hostport str", strcmp(buf, "[2001:db8::1]:2914"), 0);
+
+	/* IPv4-mapped IPv6 unwraps cleanly to IPv4. */
+	a = ipa("::ffff:192.168.1.5");
+	check_int("ipa v4mapped unwrapped", a.family, SSGL_AF_IPV4);
+	check_int("ipa v4mapped to_str", ssgl_ipaddr_to_str(&a, buf, sizeof(buf)), 0);
+	check_int("ipa v4mapped str", strcmp(buf, "192.168.1.5"), 0);
+
+	/* sockaddr_in6 v4-mapped unwrap + native IPv6 scope preservation. */
+	memset(&sin6, 0, sizeof(sin6));
+	sin6.sin6_family = AF_INET6;
+	sin6.sin6_port = htons(12345);
+	inet_pton(AF_INET6, "::ffff:10.0.0.5", &sin6.sin6_addr);
+	check_int("from_sa v4mapped",
+		ssgl_ipaddr_from_sockaddr((struct sockaddr *) &sin6, &a, &port, &scope), 0);
+	check_int("from_sa v4mapped fam", a.family, SSGL_AF_IPV4);
+	check_int("from_sa v4mapped port", port, 12345);
+	check_ipaddr_at("from_sa v4mapped", &a, 1, 0, "10.0.0.5");
+
+	inet_pton(AF_INET6, "fe80::1", &sin6.sin6_addr);
+	sin6.sin6_scope_id = 7;
+	check_int("from_sa ll6",
+		ssgl_ipaddr_from_sockaddr((struct sockaddr *) &sin6, &a, &port, &scope), 0);
+	check_int("from_sa ll6 fam", a.family, SSGL_AF_IPV6);
+	check_int("from_sa ll6 scope", (int) scope, 7);
+	check_int("from_sa ll6 is_ll", ssgl_ipaddr_is_link_local(&a), 1);
+
+	check_int("v6 invalid ::", ssgl_ipaddr_from_str("::", &a), -1);
+	check_int("v6 invalid ff02::1", ssgl_ipaddr_from_str("ff02::1", &a), -1);
+	a = ipa("::1");
+	check_int("v6 loopback", ssgl_ipaddr_is_loopback(&a), 1);
+
+	a = ipa("fd00:50::1");
+	b = ipa("fd00:50::99");
+	mask = ipm6("ffff:ffff:ffff:ffff::");
+	check_int("v6 /64 match", ssgl_ipaddr_same_subnet(&a, &b, &mask), 1);
+	b = ipa("fd00:60::99");
+	check_int("v6 /64 mismatch", ssgl_ipaddr_same_subnet(&a, &b, &mask), 0);
+	b = ipa("192.168.50.1");
+	check_int("v6/v4 cross-family mismatch", ssgl_ipaddr_same_subnet(&a, &b, &mask), 0);
+}
+
+static void test_dual_stack_local_and_bind(void)
+{
+	struct ssgl_ipaddr addrs[16];
+	struct ssgl_ipaddr out;
+	uint32_t scope = 0;
+	int n, i;
+
+	n = ssgl_get_local_addrs(addrs, 16);
+	total_tests++;
+	if (n < 1) {
+		fprintf(stderr, "FAIL ssgl_get_local_addrs returned %d\n", n);
+		tests_failed++;
+		return;
+	}
+	for (i = 0; i < n; i++)
+		check_int("dual local valid", ssgl_ipaddr_is_valid_host(&addrs[i]), 1);
+
+	check_int("dual bind 127.0.0.1",
+		ssgl_resolve_bind_addr("127.0.0.1", &out, &scope), 0);
+	check_ipaddr_at("dual bind 127.0.0.1", &out, 1, 0, "127.0.0.1");
+	check_int("dual bind ::1", ssgl_resolve_bind_addr("::1", &out, &scope), 0);
+	check_ipaddr_at("dual bind ::1", &out, 1, 0, "::1");
+	check_int("dual bind [::1]", ssgl_resolve_bind_addr("[::1]", &out, &scope), 0);
+	check_ipaddr_at("dual bind [::1]", &out, 1, 0, "::1");
+	check_int("dual bind 2001:db8::1",
+		ssgl_resolve_bind_addr("2001:db8::1", &out, &scope), 0);
+	check_ipaddr_at("dual bind 2001:db8::1", &out, 1, 0, "2001:db8::1");
+	check_int("dual bind ::", ssgl_resolve_bind_addr("::", &out, &scope), -1);
+	check_int("dual bind ff02::1", ssgl_resolve_bind_addr("ff02::1", &out, &scope), -1);
+	check_int("dual bind nonexistent",
+		ssgl_resolve_bind_addr("no_such_iface_xyz99", &out, &scope), -1);
+	if (ssgl_resolve_bind_addr("lo", &out, &scope) == 0)
+		check_ipaddr_at("dual bind lo", &out, 1, 0, "127.0.0.1");
+}
+
+static void test_dual_stack_ranking(void)
+{
+	struct ssgl_ipaddr srv[4], out[8];
+	struct ssgl_ipaddr real, peer, local, mask;
+	struct ssgl_iface client_ifaces[3];
+	int n;
+
+	/* 1. Co-located dual-stack multi-homed host. */
+	srv[0] = ipa("fd00:50::1");
+	srv[1] = ipa("192.168.50.1");
+	srv[2] = ipa("10.0.0.5");
+	real = ipa("127.0.0.1");
+	peer = ipa("fd00:50::99");
+	local = ipa("fd00:50::1");
+	mask = ipm6("ffff:ffff:ffff:ffff::");
+	n = ssgl_rank_ipaddrs_for_client(out, 8, srv, 3, &real, 1, &peer, &local, &mask);
+	check_ipaddr_at("dual rank1 v6", out, n, 0, "fd00:50::1");
+
+	peer = ipa("192.168.50.99");
+	local = ipa("192.168.50.1");
+	ssgl_ipaddr_from_ipv4(&mask, ip4("255.255.255.0"));
+	n = ssgl_rank_ipaddrs_for_client(out, 8, srv, 3, &real, 1, &peer, &local, &mask);
+	check_ipaddr_at("dual rank1 v4", out, n, 0, "192.168.50.1");
+
+	peer = ipa("::1");
+	local = ipa("::1");
+	mask = ipm6("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff");
+	n = ssgl_rank_ipaddrs_for_client(out, 8, srv, 3, &real, 1, &peer, &local, &mask);
+	check_ipaddr_at("dual rank1 ::1", out, n, 0, "::1");
+
+	/* 2. Separate dual-stack server on IPv6 /64 subnet. */
+	srv[0] = ipa("192.168.50.20");
+	srv[1] = ipa("2001:db8::20");
+	srv[2] = ipa("fd00:50::20");
+	real = ipa("2001:db8::20");
+	peer = ipa("fd00:50::99");
+	local = ipa("fd00:50::1");
+	mask = ipm6("ffff:ffff:ffff:ffff::");
+	n = ssgl_rank_ipaddrs_for_client(out, 8, srv, 3, &real, 0, &peer, &local, &mask);
+	check_ipaddr_at("dual rank2 /64", out, n, 0, "fd00:50::20");
+	check_ipaddr_at("dual rank2 v6 next", out, n, 1, "2001:db8::20");
+	check_ipaddr_at("dual rank2 v4 last", out, n, 2, "192.168.50.20");
+
+	/* 3. Routed remote IPv6 client prefers IPv6 over IPv4. */
+	srv[0] = ipa("198.51.100.20");
+	srv[1] = ipa("2001:db8:2::20");
+	real = ipa("2001:db8:2::20");
+	peer = ipa("2001:db8:9::5");
+	local = ipa("2001:db8:1::1");
+	mask = ipm6("ffff:ffff:ffff:ffff::");
+	n = ssgl_rank_ipaddrs_for_client(out, 8, srv, 2, &real, 0, &peer, &local, &mask);
+	check_ipaddr_at("dual rank3 routed v6", out, n, 0, "2001:db8:2::20");
+	check_ipaddr_at("dual rank3 routed v4", out, n, 1, "198.51.100.20");
+
+	/* Client-side candidate ordering. */
+	memset(client_ifaces, 0, sizeof(client_ifaces));
+	client_ifaces[0].addr = ipa("fd00:50::99");
+	client_ifaces[0].netmask = ipm6("ffff:ffff:ffff:ffff::");
+	client_ifaces[1].addr = ipa("192.168.50.99");
+	ssgl_ipaddr_from_ipv4(&client_ifaces[1].netmask, ip4("255.255.255.0"));
+	client_ifaces[2].addr = ipa("fd00:99::1");
+	client_ifaces[2].netmask = ipm6("ffff:ffff:ffff:ffff::");
+
+	/* Co-located over IPv6: lobby peer comes first. */
+	srv[0] = ipa("192.168.50.1");
+	real = ipa("::1");
+	peer = ipa("2001:db8::1");
+	n = ssgl_build_connect_ipaddr_candidates(out, 8, srv, 1, &srv[0], &real,
+						1, &peer, client_ifaces, 3);
+	check_ipaddr_at("dual cand1 colocated v6", out, n, 0, "2001:db8::1");
+
+	/* Direct subnet IPv6 preferred when lobby is IPv6; self-IP deprioritized. */
+	srv[0] = ipa("fd00:99::1");
+	srv[1] = ipa("192.168.50.20");
+	srv[2] = ipa("fd00:50::20");
+	real = ipa("2001:db8::20");
+	peer = ipa("2001:db8:1::1");
+	n = ssgl_build_connect_ipaddr_candidates(out, 8, srv, 3, &srv[0], &real,
+						0, &peer, client_ifaces, 3);
+	check_ipaddr_at("dual cand2 direct v6", out, n, 0, "fd00:50::20");
+	check_ipaddr_at("dual cand2 direct v4", out, n, 1, "192.168.50.20");
+	check_ipaddr_at("dual cand2 self last", out, n, 3, "fd00:99::1");
+
+	/* Co-located client + server on IPv6 with remote lobby: self-IP kept. */
+	srv[0] = ipa("fd00:50::99");
+	real = ipa("fd00:50::99");
+	peer = ipa("2001:db8:1::1");
+	n = ssgl_build_connect_ipaddr_candidates(out, 8, srv, 1, &srv[0], &real,
+						0, &peer, client_ifaces, 3);
+	check_int("dual cand3 self-kept count", n, 1);
+	check_ipaddr_at("dual cand3 self-kept", out, n, 0, "fd00:50::99");
+
+	/* Loopback ::1 fallback. */
+	srv[0] = ipa("192.168.50.1");
+	real = ipa("::1");
+	peer = ipa("::1");
+	n = ssgl_build_connect_ipaddr_candidates(out, 8, srv, 1, &srv[0], &real,
+						1, &peer, client_ifaces, 3);
+	check_ipaddr_at("dual cand4 ::1", out, n, 0, "::1");
+}
+
 int main(void)
 {
 	test_helpers();
@@ -402,6 +645,9 @@ int main(void)
 	test_build_connect_candidates();
 	test_staggered_connect();
 	test_resolve_bind_ipv4();
+	test_dual_stack_helpers();
+	test_dual_stack_local_and_bind();
+	test_dual_stack_ranking();
 
 	printf("test_ssgl_addrs: %d tests, %d failed\n", total_tests, tests_failed);
 	return tests_failed ? 1 : 0;
