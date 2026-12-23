@@ -38,3 +38,6 @@ To connect to it with snis_client without a lobby, run on your local machine:
 Replace serveripaddr with the IP addr or host name of the server host, and myport with the port
 snis_server is running on, and myship and myshippw with your ship name and ship password.
 
+On a multi-homed host, you can optionally pass --bind <ip|iface> to snis_server
+to listen on only a single interface or IPv4 address.
+

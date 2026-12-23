@@ -175,6 +175,21 @@ for example the rule that allows your ssh session to exist, you will have a bad 
 Also pay attention to v4 and v6 rules, because "ufw allow 20000" will likely add *two*
 rules, one for v4 and one for v6 and you almost certainly want to delete them both.
 
+Multi-homed and NAT hosts
+-------------------------
+
+By default, ssgl_server, snis_multiverse, and snis_server bind to all
+interfaces and advertise all local IPv4 addresses. When they run on the same
+host (including behind 1:1 NAT or port forwarding), clients automatically try
+the IP address they used to reach ssgl_server first and stagger connection
+attempts across all candidate addresses.
+
+If you want to restrict listening, lobby broadcasts, and registration to a
+single interface or IPv4 address, pass -b / --bind <ip|iface> to ssgl_server,
+snis_multiverse, and snis_server (for example, --bind eth1 or
+--bind 192.168.50.1).
+
+
 Running a bare snis_server process
 ----------------------------------
 

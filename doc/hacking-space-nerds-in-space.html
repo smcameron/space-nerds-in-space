@@ -2582,6 +2582,7 @@ instances for "autowrangling" (automatically starting and stopping) them.
 <pre>
 struct ssgl_game_server {
         uint32_t ipaddr;
+        uint32_t real_ipaddr;
         uint16_t port;
         char game_type[15];             /* What kind of game is this? */
         char game_instance[20];         /* which instance on the server of the game */
@@ -2589,6 +2590,10 @@ struct ssgl_game_server {
         char protocol_version[9];
         char location[SSGL_LOCATIONSIZE];
         uint32_t nconnections;
+        uint64_t server_id;             /* opaque non-zero instance ID for deduplication */
+        uint32_t flags;                 /* network byte order on wire; host order after sanitize */
+        uint8_t nipaddrs;               /* number of valid entries in ipaddrs[] */
+        uint32_t ipaddrs[SSGL_MAX_IPADDRS]; /* network byte order */
 };
 </pre>
 
@@ -2596,7 +2601,15 @@ struct ssgl_game_server {
 by game servers, and from ssgl_server to game_clients, as well as stored internally
 by ssgl_server.
 
-<p>The ipaddr and port are the IP address and port number of a game server (IPV4 only, obviously).
+<p>The ipaddrs[0..nipaddrs-1] array and port hold the IPv4 addresses and port number of a game server
+(IPv4 only for now). When a game server binds all interfaces, ssgl_register_gameserver() dynamically
+refreshes all local IPv4 addresses on each heartbeat (falling back to 127.0.0.1 when offline); when
+pinned with --bind, only that address is advertised. When ssgl_server returns entries to a querying
+client, ipaddrs[] is ranked for that client and ipaddr mirrors ipaddrs[0]. real_ipaddr is the
+source address observed by ssgl_server (useful when the game server is behind NAT), server_id is an
+opaque non-zero per-process identifier used to deduplicate heartbeats across address changes, and
+flags carries SSGL_GS_FLAG_SAME_HOST_AS_LOBBY when the game server runs on the same host as
+ssgl_server.
 How the game_type, game_instance, server_nickname, protocol_version, and location are used is pretty much
 up to the design of whatever games are registering (though only SNIS uses ssgl at this time, or
 probably ever), although ssgl_server does provide a way for game clients to filter servers based
@@ -2649,14 +2662,18 @@ creates a service_thread() thread to service the connection.
 as a game client or a game server (for the purposes of this particular connection), and for game
 servers, service_game_server() is called, for game clients, service_game_client() is called.
 
-<p>service_game_server() reads a struct ssgl_game_server from the connection and stores
-or updates an entry in the game_server[] array, and marks it with a timestamp, and returns,
-at which point the connection is terminated.
+<p>service_game_server() reads a struct ssgl_game_server from the connection, records
+real_ipaddr from the accepted peer address, authoritatively sets or clears
+SSGL_GS_FLAG_SAME_HOST_AS_LOBBY, and stores or updates the entry in the game_server[]
+array (deduplicating by server_id so address changes update the entry in place), marks
+it with a timestamp, and returns, at which point the connection is terminated.
 
 <p>service_game_client() reads a struct ssgl_client_filter from the connection and constructs
 a list of struct ssgl_game_server entries that match the filter.  If the filter is "*", then
 the client will get all ssgl_game_server entries that ssgl_server knows about, otherwise only
-entries with a matching game type.
+entries with a matching game type. Before sending each matching entry, ssgl_server ranks its
+ipaddrs[] for that specific client using getsockname(), getpeername(), and
+ssgl_rank_addrs_for_client(), placing the top-ranked address in ipaddr.
 
 <p>ssgl_server then writes the number of matching entries (in network byte order) into the
 connection, followed by the struct ssgl_game_server entries. It then returns and closes the
@@ -2675,9 +2692,10 @@ any entries in the game_server[] array that have not been updated within the las
 
 <p>start_broadcast_lobby_info_thread() is called from main() and starts a thread function
 broadcast_lobby_info().  broadcast_lobby_info() (ssgl/ssgl_server.c) enters a loop in which
-it periodically (every 2 seconds) broadcasts UDP packet containing a struct
-ssgl_lobby_descriptor advertising the IP address and tcp port of itself (ssgl_server) so
-that clients may more easily find it.
+every 2 seconds it enumerates IFF_UP, IFF_BROADCAST, non-loopback IPv4 interfaces with
+getifaddrs() and broadcasts a UDP packet containing a struct ssgl_lobby_descriptor on each
+interface advertising that interface's own IP address and tcp port (or only on the pinned
+interface when --bind is used) so that clients on any attached subnet may easily find it.
 
 <p>
 <h2><a name="snisconsole">SNIS Console</a></h2>,
@@ -2885,7 +2903,7 @@ This is used to process text coming from speech recognition systems (e.g. pocket
 <tr><td>ssgl/ssgl_gameclient_example.c</td><td>Example ssgl lobby gameclient client.</td></tr>
 <tr><td>ssgl/ssgl_gameserver_example.c</td><td>Example ssgl lobby gameserver client.</td></tr>
 <tr><td>ssgl/ssgl_get_gamelobby_port.c, ssgl_get_gameloby_port.h</td><td>Returns the game lobby port number</td></tr>
-<tr><td>ssgl/ssgl_get_primary_host_ip_addr.c</td><td>Returns the IP address of the current host (one that can route to 8.8.8.8)</td></tr>
+<tr><td>ssgl/ssgl_addrs.c, ssgl/ssgl_addrs.h</td><td>IPv4 interface enumeration, per-client and client-side candidate address ranking, and --bind address/interface resolution</td></tr>
 <tr><td>ssgl/ssgl.h</td><td>Main header file for ssgl</td></tr>
 <tr><td>ssgl/ssgl_log.c, ssgl_log.h</td><td>Logging functions for ssgl</td></tr>
 <tr><td>ssgl/ssgl_protocol_id.h</td><td>Some #defines for the ssgl protocol to prevent version mismatches</td></tr>
@@ -2910,6 +2928,7 @@ This is used to process text coming from speech recognition systems (e.g. pocket
 <tr><td>test-quat.c</td><td>Test program for quat.c code</td></tr>
 <tr><td>test_snis_dmx.c</td><td>Test program for snis_dmx.c code</td></tr>
 <tr><td>test_solarsystem_config.c</td><td>Test program for solarsystem_config.c code</td></tr>
+<tr><td>test_ssgl_addrs.c</td><td>Test program for ssgl_addrs.c ranking/bind helpers and staggered multi-address TCP connect</td></tr>
 <tr><td>thrust_attachment.c, thrust_attachement.h</td><td>Code for reading thrust attachment data files (defining where thrusters are on models).</td></tr>
 <tr><td>triangle.h</td><td>Defines struct triangle</td></tr>
 <tr><td>turret_aimer.c, turret_aimer.h</td><td>Code to automatically aim and move a 3D turret</td></tr>
