@@ -361,7 +361,7 @@ struct network_setup_ui {
 	int faction_checkbox_v[MAX_FACTIONS];
 	char lobbyname[sizeof(((struct snis_process_options *) 0)->lobbyhost)];
 	char lobbyportstr[sizeof(((struct snis_process_options *) 0)->lobbyport)];
-	char snis_server_name[60];
+	char snis_server_name[256];
 	char snis_server_port[15];
 	char solarsystem[60];
 	char shipname[SHIPNAME_LEN];

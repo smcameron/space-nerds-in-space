@@ -6780,11 +6780,83 @@ static void lobby_hide_server_list_widgets(void)
 	ui_hide_widget(lobby_ui.lobby_connect_to_server_button);
 }
 
+static void draw_string_fit_width(const char *s, int preferred_font, int fallback_font,
+				float x, float y, float max_width)
+{
+	char buf[256];
+	float bbx1, bby1, bbx2, bby2;
+	size_t len;
+
+	if (!s)
+		return;
+	strlcpy(buf, s, sizeof(buf));
+	sng_string_bounding_box(buf, preferred_font, &bbx1, &bby1, &bbx2, &bby2);
+	if (bbx2 - bbx1 <= max_width) {
+		sng_abs_xy_draw_string(buf, preferred_font, x, y);
+		return;
+	}
+	sng_string_bounding_box(buf, fallback_font, &bbx1, &bby1, &bbx2, &bby2);
+	if (bbx2 - bbx1 <= max_width) {
+		sng_abs_xy_draw_string(buf, fallback_font, x, y);
+		return;
+	}
+	len = strlen(buf);
+	while (len > 3) {
+		len--;
+		buf[len - 3] = '.';
+		buf[len - 2] = '.';
+		buf[len - 1] = '.';
+		buf[len] = '\0';
+		sng_string_bounding_box(buf, fallback_font, &bbx1, &bby1, &bbx2, &bby2);
+		if (bbx2 - bbx1 <= max_width)
+			break;
+	}
+	sng_abs_xy_draw_string(buf, fallback_font, x, y);
+}
+
+static void format_host_port_label(const char *host, int port, char *out, size_t outlen)
+{
+	if (host && strchr(host, ':') && host[0] != '[')
+		snprintf(out, outlen, "[%s]:%d", host, port);
+	else
+		snprintf(out, outlen, "%s:%d", host ? host : "", port);
+}
+
+static void format_server_addresses_summary(const struct ssgl_game_server *gs,
+						char *out, size_t outlen)
+{
+	char hp[INET6_ADDRSTRLEN + 16];
+	size_t len = 0;
+	int k, written, naddrs = gs->nipaddrs;
+
+	if (outlen == 0)
+		return;
+	out[0] = '\0';
+	if (naddrs > SSGL_MAX_IPADDRS)
+		naddrs = SSGL_MAX_IPADDRS;
+	written = snprintf(out, outlen, "ADDRESSES: ");
+	if (written > 0 && (size_t) written < outlen)
+		len = (size_t) written;
+	if (naddrs <= 0) {
+		if (ssgl_ipaddr_to_hostport(&gs->ipaddr, ntohs(gs->port), hp, sizeof(hp)) == 0)
+			snprintf(out + len, outlen - len, "%s", hp);
+		return;
+	}
+	for (k = 0; k < naddrs; k++) {
+		if (ssgl_ipaddr_to_hostport(&gs->ipaddrs[k], ntohs(gs->port), hp, sizeof(hp)) != 0)
+			continue;
+		written = snprintf(out + len, outlen - len, "%s%s", k == 0 ? "" : ", ", hp);
+		if (written <= 0 || (size_t) written >= outlen - len)
+			break;
+		len += (size_t) written;
+	}
+}
+
 #define LINEHEIGHT 30
 
 static void show_lobbyscreen(void)
 {
-	char msg[100];
+	char msg[384];
 	int r, protocol_mismatch;
 	int selected_protocol_mismatch = 0;
 
@@ -6792,24 +6864,30 @@ static void show_lobbyscreen(void)
 	show_common_screen("");
 	sng_set_foreground(UI_COLOR(lobby_connecting));
 	if (lobby_socket == -1 && switched_server2 == -1) {
+		char hostport[300];
+		int effective_port = (lobbyport > 0) ?
+			lobbyport : ntohs(ssgl_get_gamelobby_port("tcp"));
+
 		lobby_hide_server_list_widgets();
 		sng_set_foreground(WHITE);
 		sng_abs_xy_draw_string("SPACE NERDS IN SPACE", BIG_FONT, txx(20), txy(200));
 		sng_abs_xy_draw_string("COPYRIGHT (C) 2020 STEPHEN M. CAMERON, ET AL.", PICO_FONT,
 			txx(255), txy(550));
+		format_host_port_label(lobbyhost, effective_port, hostport, sizeof(hostport));
 		if (lobby_count >= MAX_LOBBY_TRIES)
-			snprintf(msg, sizeof(msg), "GIVING UP ON LOBBY %s:%d -- TRIED %d TIMES.",
-				lobbyhost, lobbyport, lobby_count);
+			snprintf(msg, sizeof(msg), "GIVING UP ON LOBBY %s -- TRIED %d TIMES.",
+				hostport, lobby_count);
 		else
-			snprintf(msg, sizeof(msg), "CONNECTING TO LOBBY %s:%d... TRIED %d TIMES.",
-				lobbyhost, lobbyport, lobby_count);
-		sng_abs_xy_draw_string(msg, SMALL_FONT, txx(100), txy(400));
+			snprintf(msg, sizeof(msg), "CONNECTING TO LOBBY %s... TRIED %d TIMES.",
+				hostport, lobby_count);
+		draw_string_fit_width(msg, SMALL_FONT, NANO_FONT, txx(100), txy(400), txx(650));
 		sng_set_foreground(RED);
 		sng_abs_xy_draw_string(lobbyerror, NANO_FONT, txx(100), txy(430));
 		sng_set_foreground(WHITE);
 	} else {
 		struct ssgl_game_server visible_servers[LOBBY_MAX_VISIBLE_SERVERS];
-		int total_servers, page_offset, selected, nvisible;
+		struct ssgl_game_server selected_gs;
+		int total_servers, page_offset, selected, nvisible, has_selected = 0;
 
 		/* Switch server rigamarole */
 		if (lobby_selected_server == -1) {
@@ -6872,11 +6950,14 @@ static void show_lobbyscreen(void)
 			nvisible = 0;
 		for (r = 0; r < nvisible; r++)
 			visible_servers[r] = lobby_game_server[page_offset + r];
-		if (selected >= 0 && selected < total_servers)
+		if (selected >= 0 && selected < total_servers) {
+			selected_gs = lobby_game_server[selected];
+			has_selected = 1;
 			selected_protocol_mismatch =
-				strncmp(lobby_game_server[selected].protocol_version,
+				strncmp(selected_gs.protocol_version,
 					SNIS_PROTOCOL_VERSION,
-					sizeof(lobby_game_server[selected].protocol_version)) != 0;
+					sizeof(selected_gs.protocol_version)) != 0;
+		}
 		pthread_mutex_unlock(&lobby_data_mutex);
 
 		if (quickstartmode && selected != -1) {
@@ -6942,10 +7023,14 @@ static void show_lobbyscreen(void)
 				sng_set_foreground(row_color);
 			}
 
-			sng_abs_xy_draw_string(msg, NANO_FONT, txx(LOBBY_COL_ADDR_X), text_y);
+			draw_string_fit_width(msg, NANO_FONT, PICO_FONT,
+						txx(LOBBY_COL_ADDR_X), text_y,
+						txx(LOBBY_COL_INSTANCE_X - LOBBY_COL_ADDR_X - 8));
 			sng_set_foreground(row_color);
 			snprintf(msg, sizeof(msg), "%s", gs->game_instance);
-			sng_abs_xy_draw_string(msg, NANO_FONT, txx(LOBBY_COL_INSTANCE_X), text_y);
+			draw_string_fit_width(msg, NANO_FONT, PICO_FONT,
+						txx(LOBBY_COL_INSTANCE_X), text_y,
+						txx(LOBBY_COL_PROTO_X - LOBBY_COL_INSTANCE_X - 8));
 			protocol_mismatch = strncmp(gs->protocol_version, SNIS_PROTOCOL_VERSION,
 							sizeof(gs->protocol_version)) != 0;
 			if (timer & 0x04 || !protocol_mismatch) {
@@ -6956,9 +7041,30 @@ static void show_lobbyscreen(void)
 			}
 			sng_set_foreground(row_color);
 			snprintf(msg, sizeof(msg), "%s", gs->location);
-			sng_abs_xy_draw_string(msg, NANO_FONT, txx(LOBBY_COL_LOC_X), text_y);
+			draw_string_fit_width(msg, NANO_FONT, PICO_FONT,
+						txx(LOBBY_COL_LOC_X), text_y,
+						txx(LOBBY_COL_CONNS_X - LOBBY_COL_LOC_X - 8));
 			snprintf(msg, sizeof(msg), "%d", gs->nconnections);
 			sng_abs_xy_draw_string(msg, NANO_FONT, txx(LOBBY_COL_CONNS_X), text_y);
+		}
+
+		if (has_selected) {
+			if (selected_protocol_mismatch) {
+				sng_set_foreground(ORANGERED);
+				snprintf(msg, sizeof(msg),
+					"PROTOCOL MISMATCH: SERVER %.32s VS CLIENT %s",
+					selected_gs.protocol_version, SNIS_PROTOCOL_VERSION);
+				draw_string_fit_width(msg, PICO_FONT, PICO_FONT,
+							txx(LOBBY_ROW_X), txy(504),
+							txx(LOBBY_ROW_WIDTH));
+			} else if (selected_gs.nipaddrs > 1 ||
+				selected_gs.ipaddr.family == SSGL_AF_IPV6) {
+				format_server_addresses_summary(&selected_gs, msg, sizeof(msg));
+				sng_set_foreground(UI_COLOR(lobby_server_heading));
+				draw_string_fit_width(msg, PICO_FONT, PICO_FONT,
+							txx(LOBBY_ROW_X), txy(504),
+							txx(LOBBY_ROW_WIDTH));
+			}
 		}
 
 		if (total_servers > LOBBY_MAX_VISIBLE_SERVERS) {
@@ -10556,14 +10662,14 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 {
 	int rc;
 	char portstr[50];
-	char hoststr[50];
+	char hoststr[256];
 	struct add_player_packet app;
 
 	fprintf(stderr, "snis_client: connect to gameserver thread\n");
 	strlcpy(connecting_to_server_msg, "CONNECTING TO SERVER...", sizeof(connecting_to_server_msg));
 
 	if (avoid_lobby) {
-		strcpy(hoststr, serverhost);
+		strlcpy(hoststr, serverhost, sizeof(hoststr));
 		snprintf(portstr, sizeof(portstr), "%d", serverport);
 		fprintf(stderr, "snis_client: connecting to %s/%s\n", hoststr, portstr);
 		gameserver_sock = snis_net_connect(hoststr, portstr,
@@ -25950,12 +26056,24 @@ static int snis_server_options_are_correct(void)
 	return 1;
 }
 
+static int is_local_lobbyhost(const char *host)
+{
+	struct ssgl_ipaddr addr;
+
+	if (!host || !host[0])
+		return 0;
+	if (strcasecmp(host, "localhost") == 0)
+		return 1;
+	if (ssgl_ipaddr_from_str(host, &addr) == 0 && ssgl_ipaddr_is_loopback(&addr))
+		return 1;
+	return 0;
+}
+
 static void show_launcher(void)
 {
 	static int framecounter = 0;
 
-	if (avoid_lobby || (strcasecmp(child_process_options.lobbyhost, "localhost") != 0 &&
-		strcasecmp(child_process_options.lobbyhost, "127.0.0.1") != 0)) {
+	if (avoid_lobby || !is_local_lobbyhost(child_process_options.lobbyhost)) {
 		snis_button_disable(launcher_ui.start_servers_btn);
 		pull_down_menu_item_disable(launcher_ui.menu,
 			"SNIS", "START SNIS LOBBY PROCESS (SSGL_SERVER)");
