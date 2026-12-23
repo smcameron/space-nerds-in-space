@@ -85,7 +85,8 @@ static SSL_CTX *ssl_ctx = NULL;
  * are fixed; those the lobby lists are replaced each time it is polled.
  */
 struct allowed_address {
-	struct in_addr addr;
+	struct ssgl_ipaddr addr;
+	uint32_t scope_id;
 	uint16_t port; /* host byte order */
 	int from_lobby;
 };
@@ -98,7 +99,7 @@ static pthread_mutex_t allowed_lock = PTHREAD_MUTEX_INITIALIZER;
 struct conn {
 	int fd;
 	SSL *ssl;
-	char peer[INET_ADDRSTRLEN + 8];
+	char peer[INET6_ADDRSTRLEN + 16];
 };
 
 static int conn_read(struct conn *c, void *buf, int len)
@@ -169,32 +170,40 @@ static void conn_close(struct conn *c)
 /* The allowlist */
 
 /* Add an address to the allowlist.  The caller holds allowed_lock. */
-static void allow_address_locked(struct in_addr addr, uint16_t port, int from_lobby)
+static void allow_address_locked(const struct ssgl_ipaddr *addr, uint32_t scope_id,
+				uint16_t port, int from_lobby)
 {
 	int i;
 
+	if (!addr || !ssgl_ipaddr_is_valid_host(addr))
+		return;
+	if (!(addr->family == SSGL_AF_IPV6 && ssgl_ipaddr_is_link_local(addr)))
+		scope_id = 0;
 	for (i = 0; i < nallowed; i++)
-		if (allowed[i].addr.s_addr == addr.s_addr && allowed[i].port == port)
+		if (ssgl_ipaddr_equal(&allowed[i].addr, addr) &&
+			allowed[i].port == port && allowed[i].scope_id == scope_id)
 			return;
 	if (nallowed >= MAX_ALLOWED) {
 		fprintf(stderr, "%s: too many allowed addresses\n", P);
 		return;
 	}
-	allowed[nallowed].addr = addr;
+	allowed[nallowed].addr = *addr;
+	allowed[nallowed].scope_id = scope_id;
 	allowed[nallowed].port = port;
 	allowed[nallowed].from_lobby = from_lobby;
 	nallowed++;
 }
 
-static void allow_address(struct in_addr addr, uint16_t port, int from_lobby)
+static void allow_address(const struct ssgl_ipaddr *addr, uint32_t scope_id,
+			uint16_t port, int from_lobby)
 {
-	char a[INET_ADDRSTRLEN];
+	char hp[INET6_ADDRSTRLEN + 16];
 
 	pthread_mutex_lock(&allowed_lock);
-	allow_address_locked(addr, port, from_lobby);
+	allow_address_locked(addr, scope_id, port, from_lobby);
 	pthread_mutex_unlock(&allowed_lock);
-	inet_ntop(AF_INET, &addr, a, sizeof(a));
-	fprintf(stderr, "%s: relaying to %s:%hu allowed\n", P, a, port);
+	if (ssgl_ipaddr_to_hostport(addr, port, hp, sizeof(hp)) == 0)
+		fprintf(stderr, "%s: relaying to %s allowed\n", P, hp);
 }
 
 /* Replace the addresses the lobby listed last time with those it lists now,
@@ -202,8 +211,7 @@ static void allow_address(struct in_addr addr, uint16_t port, int from_lobby)
  */
 static void replace_lobby_addresses(struct ssgl_game_server *game_server, int count)
 {
-	struct in_addr addr;
-	int i, j, before, after = 0;
+	int i, j, k, before, after = 0;
 
 	pthread_mutex_lock(&allowed_lock);
 	for (i = 0, j = 0; i < nallowed; i++)
@@ -212,24 +220,12 @@ static void replace_lobby_addresses(struct ssgl_game_server *game_server, int co
 	before = nallowed - j;
 	nallowed = j;
 	for (i = 0; i < count; i++) {
-		int k;
-		uint32_t ip4;
+		uint16_t port = ntohs(game_server[i].port);
 
-		if (ssgl_ipaddr_to_ipv4(&game_server[i].ipaddr, &ip4) == 0) {
-			addr.s_addr = ip4;
-			allow_address_locked(addr, ntohs(game_server[i].port), 1);
-		}
-		if (ssgl_ipaddr_to_ipv4(&game_server[i].real_ipaddr, &ip4) == 0) {
-			addr.s_addr = ip4;
-			allow_address_locked(addr, ntohs(game_server[i].port), 1);
-		}
-		for (k = 0; k < game_server[i].nipaddrs && k < SSGL_MAX_IPADDRS; k++) {
-			if (ssgl_ipaddr_to_ipv4(&game_server[i].ipaddrs[k], &ip4) != 0 ||
-				ip4 == 0)
-				continue;
-			addr.s_addr = ip4;
-			allow_address_locked(addr, ntohs(game_server[i].port), 1);
-		}
+		allow_address_locked(&game_server[i].ipaddr, 0, port, 1);
+		allow_address_locked(&game_server[i].real_ipaddr, 0, port, 1);
+		for (k = 0; k < game_server[i].nipaddrs && k < SSGL_MAX_IPADDRS; k++)
+			allow_address_locked(&game_server[i].ipaddrs[k], 0, port, 1);
 	}
 	for (i = 0; i < nallowed; i++)
 		after += allowed[i].from_lobby;
@@ -238,64 +234,148 @@ static void replace_lobby_addresses(struct ssgl_game_server *game_server, int co
 		fprintf(stderr, "%s: the lobby lists %d game server%s\n", P, count, count == 1 ? "" : "s");
 }
 
-static int address_is_allowed(struct in_addr addr, uint16_t port)
+static int address_is_allowed(const struct ssgl_ipaddr *addr, uint32_t scope_id,
+			uint16_t port, uint32_t *allowed_scope_out)
 {
 	int i, answer = 0;
 
 	pthread_mutex_lock(&allowed_lock);
-	for (i = 0; i < nallowed; i++)
-		if (allowed[i].addr.s_addr == addr.s_addr && allowed[i].port == port) {
-			answer = 1;
-			break;
-		}
+	for (i = 0; i < nallowed; i++) {
+		if (!ssgl_ipaddr_equal(&allowed[i].addr, addr) || allowed[i].port != port)
+			continue;
+		if (allowed[i].scope_id != 0 && scope_id != 0 && allowed[i].scope_id != scope_id)
+			continue;
+		if (allowed_scope_out)
+			*allowed_scope_out = scope_id ? scope_id : allowed[i].scope_id;
+		answer = 1;
+		break;
+	}
 	pthread_mutex_unlock(&allowed_lock);
 	return answer;
 }
 
-/* Look up host's IPv4 addresses.  Returns how many were stored in addr[]. */
-static int lookup_host(const char *host, struct in_addr *addr, int max)
+/* Look up host's IPv4 and IPv6 addresses.  Returns how many were stored. */
+static int lookup_host(const char *host, struct ssgl_ipaddr *addrs, uint32_t *scopes, int max)
 {
 	struct addrinfo hints, *info, *i;
-	int n = 0;
+	int j, n = 0;
 
 	memset(&hints, 0, sizeof(hints));
-	hints.ai_family = AF_INET;
+	hints.ai_family = AF_UNSPEC;
 	hints.ai_socktype = SOCK_STREAM;
 	if (getaddrinfo(host, NULL, &hints, &info) != 0)
 		return 0;
-	for (i = info; i && n < max; i = i->ai_next)
-		addr[n++] = ((struct sockaddr_in *) i->ai_addr)->sin_addr;
+	for (i = info; i && n < max; i = i->ai_next) {
+		struct ssgl_ipaddr a;
+		uint32_t scope = 0;
+		int dup = 0;
+
+		if (ssgl_ipaddr_from_sockaddr(i->ai_addr, &a, NULL, &scope) != 0)
+			continue;
+		if (!ssgl_ipaddr_is_valid_host(&a))
+			continue;
+		for (j = 0; j < n; j++) {
+			uint32_t existing_scope = scopes ? scopes[j] : 0;
+
+			if (ssgl_ipaddr_equal(&addrs[j], &a) && existing_scope == scope) {
+				dup = 1;
+				break;
+			}
+		}
+		if (dup)
+			continue;
+		addrs[n] = a;
+		if (scopes)
+			scopes[n] = scope;
+		n++;
+	}
 	freeaddrinfo(info);
 	return n;
 }
 
-/* Parse "host:port" and allow each of host's addresses */
+static int parse_port_str(const char *s, int *out_port)
+{
+	char *end;
+	long val;
+
+	if (!s || *s < '0' || *s > '9')
+		return -1;
+	errno = 0;
+	val = strtol(s, &end, 10);
+	if (errno != 0 || *end != '\0' || val <= 0 || val > 65535)
+		return -1;
+	*out_port = (int) val;
+	return 0;
+}
+
+/* Parse "host:port", "[ipv6]:port", "host", or bare "ipv6" and allow each address */
 static int allow_host_port(const char *arg, int default_port)
 {
 	char host[256];
-	struct in_addr addr[16];
-	const char *colon;
-	int port, i, n;
+	struct ssgl_ipaddr addrs[16];
+	uint32_t scopes[16];
+	const char *first_colon, *last_colon, *close;
+	int port = -1, i, n, bare_ipv6 = 0;
 
-	colon = strrchr(arg, ':');
-	if (colon) {
-		snprintf(host, sizeof(host), "%.*s", (int) (colon - arg), arg);
-		port = atoi(colon + 1);
+	if (arg[0] == '[') {
+		size_t hostlen;
+
+		close = strchr(arg + 1, ']');
+		if (!close || close == arg + 1) {
+			fprintf(stderr, "%s: bad host in '%s'\n", P, arg);
+			return -1;
+		}
+		hostlen = (size_t) (close - (arg + 1));
+		if (hostlen >= sizeof(host)) {
+			fprintf(stderr, "%s: host too long in '%s'\n", P, arg);
+			return -1;
+		}
+		memcpy(host, arg + 1, hostlen);
+		host[hostlen] = '\0';
+		if (close[1] == '\0') {
+			port = default_port;
+		} else if (close[1] == ':') {
+			if (parse_port_str(close + 2, &port) != 0) {
+				fprintf(stderr, "%s: bad port in '%s'\n", P, arg);
+				return -1;
+			}
+		} else {
+			fprintf(stderr, "%s: bad host:port in '%s'\n", P, arg);
+			return -1;
+		}
 	} else {
-		snprintf(host, sizeof(host), "%s", arg);
-		port = default_port;
+		first_colon = strchr(arg, ':');
+		last_colon = strrchr(arg, ':');
+		if (!first_colon) {
+			snprintf(host, sizeof(host), "%s", arg);
+			port = default_port;
+		} else if (first_colon == last_colon) {
+			snprintf(host, sizeof(host), "%.*s", (int) (first_colon - arg), arg);
+			if (parse_port_str(first_colon + 1, &port) != 0) {
+				fprintf(stderr, "%s: bad port in '%s'\n", P, arg);
+				return -1;
+			}
+		} else {
+			/* Multiple colons without brackets: bare IPv6 address */
+			snprintf(host, sizeof(host), "%s", arg);
+			port = default_port;
+			bare_ipv6 = 1;
+		}
 	}
 	if (port <= 0 || port > 65535) {
-		fprintf(stderr, "%s: bad port in '%s'\n", P, arg);
+		if (bare_ipv6)
+			fprintf(stderr, "%s: bad port in '%s' (use [ipv6]:port)\n", P, arg);
+		else
+			fprintf(stderr, "%s: bad port in '%s'\n", P, arg);
 		return -1;
 	}
-	n = lookup_host(host, addr, 16);
+	n = lookup_host(host, addrs, scopes, 16);
 	if (n == 0) {
 		fprintf(stderr, "%s: cannot look up '%s'\n", P, host);
 		return -1;
 	}
 	for (i = 0; i < n; i++)
-		allow_address(addr[i], port, 0);
+		allow_address(&addrs[i], scopes[i], port, 0);
 	return 0;
 }
 
@@ -335,11 +415,11 @@ static void *lobby_thread(__attribute__((unused)) void *arg)
 /* TLS */
 
 /* Make a self-signed certificate naming this machine: "localhost", its host
- * name, 127.0.0.1 and each of its IPv4 addresses.
+ * name, 127.0.0.1, ::1, and each of its non-loopback IPv4 and global IPv6 addresses.
  */
 static int make_self_signed_certificate(const char *certpath, const char *keypath)
 {
-	char san[2048], hostname[256], a[INET_ADDRSTRLEN];
+	char san[2048], hostname[256], a[INET6_ADDRSTRLEN];
 	struct ifaddrs *ifaddr, *ifa;
 	EVP_PKEY *pkey = NULL;
 	X509 *x509 = NULL;
@@ -349,23 +429,34 @@ static int make_self_signed_certificate(const char *certpath, const char *keypat
 	unsigned char serial[16];
 	BIGNUM *bn;
 	FILE *f;
-	int rc = -1, n;
+	int rc = -1, n, written;
 
-	n = snprintf(san, sizeof(san), "DNS:localhost,IP:127.0.0.1");
-	if (gethostname(hostname, sizeof(hostname)) == 0) {
+	n = snprintf(san, sizeof(san), "DNS:localhost,IP:127.0.0.1,IP:::1");
+	if (gethostname(hostname, sizeof(hostname)) == 0 && n < (int) sizeof(san)) {
 		hostname[sizeof(hostname) - 1] = '\0';
-		n += snprintf(san + n, sizeof(san) - n, ",DNS:%s", hostname);
+		written = snprintf(san + n, sizeof(san) - n, ",DNS:%s", hostname);
+		if (written > 0)
+			n = (n + written < (int) sizeof(san)) ? n + written : (int) sizeof(san) - 1;
 	}
 	if (getifaddrs(&ifaddr) == 0) {
 		for (ifa = ifaddr; ifa; ifa = ifa->ifa_next) {
-			if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET)
+			struct ssgl_ipaddr addr;
+
+			if (!ifa->ifa_addr)
 				continue;
-			inet_ntop(AF_INET, &((struct sockaddr_in *) ifa->ifa_addr)->sin_addr,
-					a, sizeof(a));
-			if (strcmp(a, "127.0.0.1") == 0)
+			if (ssgl_ipaddr_from_sockaddr(ifa->ifa_addr, &addr, NULL, NULL) != 0)
 				continue;
-			if (n < (int) sizeof(san) - 32)
-				n += snprintf(san + n, sizeof(san) - n, ",IP:%s", a);
+			if (!ssgl_ipaddr_is_valid_host(&addr) || ssgl_ipaddr_is_loopback(&addr))
+				continue;
+			if (addr.family == SSGL_AF_IPV6 && ssgl_ipaddr_is_link_local(&addr))
+				continue;
+			if (ssgl_ipaddr_to_str(&addr, a, sizeof(a)) != 0)
+				continue;
+			if ((size_t) n >= sizeof(san) || sizeof(san) - (size_t) n <= strlen(a) + 5)
+				continue;
+			written = snprintf(san + n, sizeof(san) - n, ",IP:%s", a);
+			if (written > 0 && n + written < (int) sizeof(san))
+				n += written;
 		}
 		freeifaddrs(ifaddr);
 	}
@@ -737,40 +828,101 @@ static void websocket_accept_key(const char *key, char *accept, int len)
 	snprintf(accept, len, "%s", b64);
 }
 
+static int hex_digit(int c)
+{
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if (c >= 'a' && c <= 'f')
+		return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F')
+		return c - 'A' + 10;
+	return -1;
+}
+
+static int url_decode(const char *src, char *dst, size_t dstlen)
+{
+	size_t si = 0, di = 0;
+
+	if (!src || !dst || dstlen == 0)
+		return -1;
+	while (src[si] != '\0') {
+		if (di + 1 >= dstlen)
+			return -1;
+		if (src[si] == '%') {
+			int hi = hex_digit((unsigned char) src[si + 1]);
+			int lo = hi >= 0 ? hex_digit((unsigned char) src[si + 2]) : -1;
+			unsigned char ch;
+
+			if (hi < 0 || lo < 0)
+				return -1;
+			ch = (unsigned char) ((hi << 4) | lo);
+			if (ch == '\0')
+				return -1;
+			dst[di++] = (char) ch;
+			si += 3;
+		} else {
+			dst[di++] = src[si++];
+		}
+	}
+	dst[di] = '\0';
+	return 0;
+}
+
 /* Connect to the relay target named by a "/relay/<host>/<port>" path, if allowed */
 static int connect_to_target(struct conn *c, const char *path)
 {
-	char host[256];
-	struct in_addr addr[16];
-	struct sockaddr_in sa;
-	int port, n, i, fd, flag = 1;
+	char raw_host[256], host[256], lookup_host_str[256];
+	char target[INET6_ADDRSTRLEN + 16];
+	struct ssgl_ipaddr addrs[16];
+	uint32_t scopes[16], connect_scope;
+	struct sockaddr_storage ss;
+	socklen_t sslen;
+	size_t hostlen;
+	int port, n, i, fd, flag = 1, any_allowed = 0, last_errno = 0;
 
-	if (sscanf(path, "/relay/%255[^/]/%d", host, &port) != 2 || port <= 0 || port > 65535)
+	if (sscanf(path, "/relay/%255[^/]/%d", raw_host, &port) != 2 || port <= 0 || port > 65535)
 		return -1;
-	n = lookup_host(host, addr, 16);
-	for (i = 0; i < n; i++)
-		if (address_is_allowed(addr[i], port))
-			break;
-	if (i >= n) {
-		fprintf(stderr, "%s: %s: relaying to %s:%d is not allowed\n", P, c->peer, host, port);
+	if (url_decode(raw_host, host, sizeof(host)) != 0 || host[0] == '\0')
 		return -1;
+	hostlen = strlen(host);
+	if (host[0] == '[' && hostlen >= 2 && host[hostlen - 1] == ']') {
+		if (hostlen == 2)
+			return -1;
+		memcpy(lookup_host_str, host + 1, hostlen - 2);
+		lookup_host_str[hostlen - 2] = '\0';
+	} else {
+		snprintf(lookup_host_str, sizeof(lookup_host_str), "%s", host);
 	}
-	fd = socket(AF_INET, SOCK_STREAM, 0);
-	if (fd < 0)
-		return -1;
-	memset(&sa, 0, sizeof(sa));
-	sa.sin_family = AF_INET;
-	sa.sin_addr = addr[i];
-	sa.sin_port = htons(port);
-	if (connect(fd, (struct sockaddr *) &sa, sizeof(sa)) != 0) {
+	n = lookup_host(lookup_host_str, addrs, scopes, 16);
+	for (i = 0; i < n; i++) {
+		if (!address_is_allowed(&addrs[i], scopes[i], port, &connect_scope))
+			continue;
+		any_allowed = 1;
+		if (ssgl_ipaddr_to_sockaddr(&addrs[i], port, connect_scope, &ss, &sslen) != 0)
+			continue;
+		fd = socket(ss.ss_family, SOCK_STREAM, 0);
+		if (fd < 0) {
+			last_errno = errno;
+			continue;
+		}
+		if (connect(fd, (struct sockaddr *) &ss, sslen) != 0) {
+			last_errno = errno;
+			close(fd);
+			continue;
+		}
+		setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &flag, sizeof(flag));
+		if (ssgl_ipaddr_to_hostport(&addrs[i], port, target, sizeof(target)) == 0)
+			fprintf(stderr, "%s: %s: relaying to %s\n", P, c->peer, target);
+		else
+			fprintf(stderr, "%s: %s: relaying to %s:%d\n", P, c->peer, lookup_host_str, port);
+		return fd;
+	}
+	if (!any_allowed)
+		fprintf(stderr, "%s: %s: relaying to %s:%d is not allowed\n", P, c->peer, lookup_host_str, port);
+	else
 		fprintf(stderr, "%s: %s: cannot connect to %s:%d: %s\n",
-			P, c->peer, host, port, strerror(errno));
-		close(fd);
-		return -1;
-	}
-	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &flag, sizeof(flag));
-	fprintf(stderr, "%s: %s: relaying to %s:%d\n", P, c->peer, host, port);
-	return fd;
+			P, c->peer, lookup_host_str, port, strerror(last_errno));
+	return -1;
 }
 
 static void relay_websocket(struct conn *c, struct request *r)
@@ -874,7 +1026,8 @@ static void usage(void)
 		"usage: %s [options]\n"
 		"  --port N          port to listen on for http and https (default %d)\n"
 		"  --root DIR        directory to serve (default bin/web)\n"
-		"  --allow HOST:PORT let browsers connect to this snis_server (may be repeated)\n"
+		"  --allow HOST:PORT let browsers connect to this snis_server (use [IPV6]:PORT for IPv6;\n"
+		"                    may be repeated)\n"
 		"  --lobby HOST      let browsers connect to this lobby and every server it lists\n"
 		"  --cert FILE --key FILE  use this certificate instead of a self-signed one\n"
 		"  --no-tls          http only (enough for a browser on this machine)\n"
@@ -937,14 +1090,61 @@ static void process_options(int argc, char *argv[])
 		usage();
 }
 
+static int open_listener(int port)
+{
+	struct sockaddr_in6 sa6;
+	struct sockaddr_in sa4;
+	int fd, flag = 1, v6only = 0, saved_errno;
+
+	fd = socket(AF_INET6, SOCK_STREAM, 0);
+	if (fd >= 0) {
+		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &flag, sizeof(flag));
+		setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+		memset(&sa6, 0, sizeof(sa6));
+		sa6.sin6_family = AF_INET6;
+		sa6.sin6_addr = in6addr_any;
+		sa6.sin6_port = htons(port);
+		if (bind(fd, (struct sockaddr *) &sa6, sizeof(sa6)) == 0 &&
+			listen(fd, 64) == 0)
+			return fd;
+		saved_errno = errno;
+		close(fd);
+		if (saved_errno != EAFNOSUPPORT &&
+			saved_errno != EPROTONOSUPPORT &&
+			saved_errno != EADDRNOTAVAIL) {
+			errno = saved_errno;
+			return -1;
+		}
+	} else if (errno != EAFNOSUPPORT && errno != EPROTONOSUPPORT) {
+		return -1;
+	}
+
+	fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0)
+		return -1;
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &flag, sizeof(flag));
+	memset(&sa4, 0, sizeof(sa4));
+	sa4.sin_family = AF_INET;
+	sa4.sin_addr.s_addr = htonl(INADDR_ANY);
+	sa4.sin_port = htons(port);
+	if (bind(fd, (struct sockaddr *) &sa4, sizeof(sa4)) != 0 ||
+		listen(fd, 64) != 0) {
+		saved_errno = errno;
+		close(fd);
+		errno = saved_errno;
+		return -1;
+	}
+	return fd;
+}
+
 int main(int argc, char *argv[])
 {
-	struct sockaddr_in sa, peer;
+	struct sockaddr_storage peer;
 	socklen_t peerlen;
 	pthread_attr_t attr;
 	pthread_t thread;
 	struct conn *c;
-	int listener, fd, flag = 1;
+	int listener, fd;
 
 	process_options(argc, argv);
 	signal(SIGPIPE, SIG_IGN);
@@ -965,17 +1165,8 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 
-	listener = socket(AF_INET, SOCK_STREAM, 0);
+	listener = open_listener(listen_port);
 	if (listener < 0) {
-		perror(P ": socket");
-		return 1;
-	}
-	setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &flag, sizeof(flag));
-	memset(&sa, 0, sizeof(sa));
-	sa.sin_family = AF_INET;
-	sa.sin_addr.s_addr = htonl(INADDR_ANY);
-	sa.sin_port = htons(listen_port);
-	if (bind(listener, (struct sockaddr *) &sa, sizeof(sa)) != 0 || listen(listener, 64) != 0) {
 		fprintf(stderr, "%s: cannot listen on port %d: %s\n", P, listen_port, strerror(errno));
 		return 1;
 	}
@@ -985,6 +1176,9 @@ int main(int argc, char *argv[])
 	pthread_attr_init(&attr);
 	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
 	for (;;) {
+		struct ssgl_ipaddr peer_addr;
+		uint16_t peer_port = 0;
+
 		peerlen = sizeof(peer);
 		fd = accept(listener, (struct sockaddr *) &peer, &peerlen);
 		if (fd < 0) {
@@ -998,9 +1192,11 @@ int main(int argc, char *argv[])
 			continue;
 		}
 		c->fd = fd;
-		inet_ntop(AF_INET, &peer.sin_addr, c->peer, INET_ADDRSTRLEN);
-		snprintf(c->peer + strlen(c->peer), sizeof(c->peer) - strlen(c->peer),
-			":%d", ntohs(peer.sin_port));
+		if (ssgl_ipaddr_from_sockaddr((struct sockaddr *) &peer,
+					&peer_addr, &peer_port, NULL) != 0 ||
+			ssgl_ipaddr_to_hostport(&peer_addr, peer_port,
+						c->peer, sizeof(c->peer)) != 0)
+			snprintf(c->peer, sizeof(c->peer), "unknown");
 		if (pthread_create(&thread, &attr, connection_thread, c) != 0) {
 			close(fd);
 			free(c);
