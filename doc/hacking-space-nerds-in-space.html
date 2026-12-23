@@ -532,12 +532,14 @@ snis_server instances to the user.
 <h5>Lobby broadcast packet receiving thread</h5>
 
 <p>So that the players do not need to know the IP address of the lobby server,
-the lobby server broadcasts UDP packets advertising its existence and port. Clients
+the lobby server sends UDP lobby announcements via IPv4 broadcast and IPv6
+link-local multicast (ff02::534e:4953) advertising its existence and port. Clients
 of ssgl_server (e.g. snis_client) may register to receive these packets by calling
 ssgl_register_for_bcast_packets() (see ssgl/ssgl_register_for_bcast_packet.c). This creates
-two threads, one to receive these broadcast packets, and one to expire old lobby
-information (see below). Each incoming packet contains an IP address, a port, and
-a hostname. These are saved in an lobbylist[] (see ssgl_register_for_bcast_packet.c).
+two threads, one to poll the IPv4 broadcast and IPv6 multicast sockets for announcements,
+and one to expire old lobby information (see below). Each incoming packet contains an
+IPv4 or IPv6 address (struct ssgl_ipaddr), a port, and a hostname. These are saved in
+lobbylist[] (see ssgl/ssgl_register_for_bcast_packet.c).
 
 <h5>Lobby expiring thread</h5>
 
@@ -2578,11 +2580,11 @@ instances for "autowrangling" (automatically starting and stopping) them.
 
 <h3><a name="ssgldatastruct">SSGL Main data structures</a></h3>
 
-<p>From ssgl/ssgl.h:
+<p>From ssgl/ssgl.h (SSGL protocol v4):
 <pre>
 struct ssgl_game_server {
-        uint32_t ipaddr;
-        uint32_t real_ipaddr;
+        struct ssgl_ipaddr ipaddr;
+        struct ssgl_ipaddr real_ipaddr;
         uint16_t port;
         char game_type[15];             /* What kind of game is this? */
         char game_instance[20];         /* which instance on the server of the game */
@@ -2593,7 +2595,7 @@ struct ssgl_game_server {
         uint64_t server_id;             /* opaque non-zero instance ID for deduplication */
         uint32_t flags;                 /* network byte order on wire; host order after sanitize */
         uint8_t nipaddrs;               /* number of valid entries in ipaddrs[] */
-        uint32_t ipaddrs[SSGL_MAX_IPADDRS]; /* network byte order */
+        struct ssgl_ipaddr ipaddrs[SSGL_MAX_IPADDRS];
 };
 </pre>
 
@@ -2601,15 +2603,17 @@ struct ssgl_game_server {
 by game servers, and from ssgl_server to game_clients, as well as stored internally
 by ssgl_server.
 
-<p>The ipaddrs[0..nipaddrs-1] array and port hold the IPv4 addresses and port number of a game server
-(IPv4 only for now). When a game server binds all interfaces, ssgl_register_gameserver() dynamically
-refreshes all local IPv4 addresses on each heartbeat (falling back to 127.0.0.1 when offline); when
-pinned with --bind, only that address is advertised. When ssgl_server returns entries to a querying
-client, ipaddrs[] is ranked for that client and ipaddr mirrors ipaddrs[0]. real_ipaddr is the
-source address observed by ssgl_server (useful when the game server is behind NAT), server_id is an
-opaque non-zero per-process identifier used to deduplicate heartbeats across address changes, and
-flags carries SSGL_GS_FLAG_SAME_HOST_AS_LOBBY when the game server runs on the same host as
-ssgl_server.
+<p>The ipaddrs[0..nipaddrs-1] array and port hold the dual-stack IPv4 and IPv6 addresses and
+port number of a game server using struct ssgl_ipaddr (family SSGL_AF_IPV4 or SSGL_AF_IPV6;
+IPv4-mapped IPv6 addresses ::ffff:a.b.c.d are unwrapped to IPv4). When a game server binds all
+interfaces, ssgl_register_gameserver() dynamically refreshes all local IPv4 and IPv6 addresses
+on each heartbeat (falling back to loopback when offline); when pinned with --bind, only that
+address is advertised. When ssgl_server returns entries to a querying client, ipaddrs[] is
+ranked for that client via ssgl_rank_ipaddrs_for_client() and ipaddr mirrors ipaddrs[0].
+real_ipaddr is the source address observed by ssgl_server (useful when the game server is
+behind NAT), server_id is an opaque non-zero per-process identifier used to deduplicate
+heartbeats across address changes, and flags carries SSGL_GS_FLAG_SAME_HOST_AS_LOBBY when the
+game server runs on the same host as ssgl_server.
 How the game_type, game_instance, server_nickname, protocol_version, and location are used is pretty much
 up to the design of whatever games are registering (though only SNIS uses ssgl at this time, or
 probably ever), although ssgl_server does provide a way for game clients to filter servers based
@@ -2627,14 +2631,15 @@ be used for whatever any game system wanted to use it for.
 From ssgl/ssgl.h:
 <pre>
 struct ssgl_lobby_descriptor {
-        uint32_t ipaddr;
+        struct ssgl_ipaddr ipaddr;
         uint16_t port;
         char hostname[32];
 };
 </pre>
 
-<p>The struct ssgl_lobby_descriptor is broadcast as a UDP packet periodically to advertise the
-IP addr, port and (non-canonical) hostname of the ssgl_server.
+<p>The struct ssgl_lobby_descriptor is sent periodically over UDP (IPv4 broadcast and IPv6
+link-local multicast to ff02::534e:4953) to advertise the IPv4/IPv6 address, port and
+(non-canonical) hostname of the ssgl_server.
 
 From ssgl/ssgl.h
 <pre>
@@ -2673,7 +2678,7 @@ a list of struct ssgl_game_server entries that match the filter.  If the filter 
 the client will get all ssgl_game_server entries that ssgl_server knows about, otherwise only
 entries with a matching game type. Before sending each matching entry, ssgl_server ranks its
 ipaddrs[] for that specific client using getsockname(), getpeername(), and
-ssgl_rank_addrs_for_client(), placing the top-ranked address in ipaddr.
+ssgl_rank_ipaddrs_for_client(), placing the top-ranked address in ipaddr.
 
 <p>ssgl_server then writes the number of matching entries (in network byte order) into the
 connection, followed by the struct ssgl_game_server entries. It then returns and closes the
@@ -2692,10 +2697,11 @@ any entries in the game_server[] array that have not been updated within the las
 
 <p>start_broadcast_lobby_info_thread() is called from main() and starts a thread function
 broadcast_lobby_info().  broadcast_lobby_info() (ssgl/ssgl_server.c) enters a loop in which
-every 2 seconds it enumerates IFF_UP, IFF_BROADCAST, non-loopback IPv4 interfaces with
-getifaddrs() and broadcasts a UDP packet containing a struct ssgl_lobby_descriptor on each
-interface advertising that interface's own IP address and tcp port (or only on the pinned
-interface when --bind is used) so that clients on any attached subnet may easily find it.
+every 2 seconds it enumerates IFF_UP, non-loopback interfaces with getifaddrs(),
+broadcasts a UDP packet containing a struct ssgl_lobby_descriptor on each IFF_BROADCAST IPv4
+interface, and multicasts a UDP packet to ff02::534e:4953 on each IFF_MULTICAST IPv6
+interface, advertising each interface's own address and tcp port (or only the pinned
+address/interface when --bind is used) so that clients on any attached subnet may easily find it.
 
 <p>
 <h2><a name="snisconsole">SNIS Console</a></h2>,
@@ -2903,12 +2909,12 @@ This is used to process text coming from speech recognition systems (e.g. pocket
 <tr><td>ssgl/ssgl_gameclient_example.c</td><td>Example ssgl lobby gameclient client.</td></tr>
 <tr><td>ssgl/ssgl_gameserver_example.c</td><td>Example ssgl lobby gameserver client.</td></tr>
 <tr><td>ssgl/ssgl_get_gamelobby_port.c, ssgl_get_gameloby_port.h</td><td>Returns the game lobby port number</td></tr>
-<tr><td>ssgl/ssgl_addrs.c, ssgl/ssgl_addrs.h</td><td>IPv4 interface enumeration, per-client and client-side candidate address ranking, and --bind address/interface resolution</td></tr>
+<tr><td>ssgl/ssgl_addrs.c, ssgl/ssgl_addrs.h</td><td>Dual-stack IPv4/IPv6 address helpers, interface enumeration, per-client and client-side candidate address ranking, and --bind address/interface resolution</td></tr>
 <tr><td>ssgl/ssgl.h</td><td>Main header file for ssgl</td></tr>
 <tr><td>ssgl/ssgl_log.c, ssgl_log.h</td><td>Logging functions for ssgl</td></tr>
 <tr><td>ssgl/ssgl_protocol_id.h</td><td>Some #defines for the ssgl protocol to prevent version mismatches</td></tr>
 <tr><td>ssgl/ssgl_recv_game_servers.c</td><td>Function to return a list of game servers from a lobby</td></tr>
-<tr><td>ssgl/ssgl_register_for_bcast_packet.c</td><td>Function to start a thread and register a callback to receive broadcast packets containing lobby server IP addrs and ports</td></tr>
+<tr><td>ssgl/ssgl_register_for_bcast_packet.c</td><td>Function to start a thread and register a callback to receive IPv4 broadcast and IPv6 multicast lobby announcements containing lobby server addresses and ports</td></tr>
 <tr><td>ssgl/ssgl_register_gameserver.c</td><td>Functions to register a game server with the lobby</td></tr>
 <tr><td>ssgl/ssgl_sanitize.c, ssgl_sanitize.h</td><td>Functions to sanitize data from ssgl clients</td></tr>
 <tr><td>ssgl/ssgl_server.c</td><td>The main ssgl_server program.</td></tr>

@@ -36,13 +36,15 @@ It serves the browser client's files (by default from \fBbin/web\fR, built by
 Cross-Origin-Embedder-Policy HTTP headers that browsers require before allowing
 threads (SharedArrayBuffer).
 .PP
-It relays WebSockets to TCP connections, because a browser cannot open a raw
-TCP connection directly to snis_server or ssgl_server.  When the web client
-requests \fB/relay/\fIhost\fB/\fIport\fR, the gateway connects to that host and
+It listens on a dual-stack IPv4/IPv6 socket (falling back to IPv4 if IPv6 is
+unavailable) and relays WebSockets to TCP connections, because a browser cannot
+open a raw TCP connection directly to snis_server or ssgl_server.  When the web
+client requests \fB/relay/\fIhost\fB/\fIport\fR (with \fIhost\fR
+percent-decoded if needed), the gateway connects to that IPv4 or IPv6 host and
 port over TCP and passes bytes in both directions.  It relays only to addresses
 it has been explicitly told to allow: those specified with \fB\-\-allow\fR, the
-lobby server specified with \fB\-\-lobby\fR, and every game server listed by
-that lobby.
+lobby server specified with \fB\-\-lobby\fR, and every IPv4 and IPv6 game
+server address listed by that SSGL v4 lobby.
 .PP
 It speaks both HTTP and HTTPS on the same port, distinguishing them by
 inspecting the first byte sent by the client.  Browsers allow threads only in a
@@ -50,8 +52,8 @@ inspecting the first byte sent by the client.  Browsers allow threads only in a
 players connecting from other machines must use HTTPS.  Unless given a
 certificate and private key via \fB\-\-cert\fR and \fB\-\-key\fR (or disabled
 with \fB\-\-no\-tls\fR), the gateway automatically generates a self-signed
-certificate naming the local machine and its IPv4 addresses the first time it
-runs.
+certificate naming the local machine, \fB127.0.0.1\fR, \fB::1\fR, and its
+non-loopback IPv4 and non-link-local IPv6 addresses the first time it runs.
 .PP
 Nothing in snis_server, snis_multiverse, or ssgl_server needs to know about
 snis_web_gateway; to them, a browser connecting through the gateway is a client
@@ -67,13 +69,15 @@ for \fB/\fR serves \fB/snis_client.html\fR.
 .TP
 \fB\-a, \-\-allow \fIhost:port\fR
 Allow browsers to relay connections to the snis_server at \fIhost:port\fR.
+Use \fI[ipv6]:port\fR for IPv6 literals (for example, \fB\-\-allow '[::1]:2501'\fR).
 This option may be repeated to allow multiple servers.
 .TP
 \fB\-l, \-\-lobby \fIhost\fR
 Allow browsers to relay connections to the ssgl_server lobby at \fIhost\fR
-(with an optional \fI:port\fR suffix) and to every SNIS game server listed by
-that lobby.  The gateway polls the lobby every 5 seconds to keep its allowlist
-updated.
+(with an optional \fI:port\fR suffix; IPv6 literals such as \fB::1\fR,
+\fB[::1]\fR, or \fB[ipv6]:port\fR are accepted) and to every SNIS game server
+listed by that lobby.  The gateway polls the lobby every 5 seconds to keep its
+allowlist updated.
 .TP
 \fB\-c, \-\-cert \fIfile\fR
 Use the PEM certificate chain in \fIfile\fR for HTTPS instead of generating or

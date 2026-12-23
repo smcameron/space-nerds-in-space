@@ -2,7 +2,7 @@
 .SH NAME
 snis_multiverse \- Multi player cooperative star ship bridge simulator (server wrangler)
 .SH SYNOPSIS
-.B snis_multiverse [--autowrangle] -l lobby -n server-nickname, -L server-location [--exempt snis-server-location]
+.B snis_multiverse [--autowrangle] [ -b | --bind ip|iface ] -l lobby -n server-nickname, -L server-location [--exempt snis-server-location]
 .SH DESCRIPTION
 .\" Add any additional description here
 .warn 511
@@ -37,6 +37,14 @@ Automatically start snis_server processes within one warp-gate hop
 of any player, and automatically shutdown snis_server process not within
 one warp gate hop of any player.
 .TP
+\fB\-b ip|iface, \-\-bind ip|iface\fR
+Bind snis_multiverse's listening TCP socket and restrict its registration to
+the specified IPv4 address, IPv6 address (optionally bracketed or with a
+\fB%iface\fR zone ID for link-local addresses, for example
+\fBfe80::1%eth0\fR), or local network interface name (for example,
+\fBeth1\fR).  This option is also propagated to autowrangled snis_server
+child processes.
+.TP
 \fB\--exempt, -e\fR
 Exempt a snis_server location from autowrangling. If you use autowrangling
 you need to exempt at least one snis_server location otherwise snis_multiverse
@@ -44,7 +52,7 @@ will immediately shut down all snis_servers since, initially, there are no
 connected player ships anywhere.
 .TP
 \fB\--lobby, -l lobbyserver\fR
-Specify the lobby server hostname or IP address.
+Specify the lobby server hostname, IPv4 address, or IPv6 address.
 .TP
 \fB\-p port-number, --port port-number\fR
 Specify the port number to use for incoming connections from snis_server

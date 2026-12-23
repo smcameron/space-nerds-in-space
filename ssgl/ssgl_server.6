@@ -18,20 +18,26 @@ gamelobby	2914/tcp
 gamelobby	2914/udp
 .DE
 .PP
-By default, ssgl_server listens on all IPv4 interfaces, broadcasts lobby
-announcements on every broadcast-capable IPv4 interface advertising that
-interface's own address, and ranks each registered game server's advertised
-addresses per querying client so multi-homed hosts work without configuration.
+By default, ssgl_server listens dual-stack on all IPv4 and IPv6 interfaces
+(\fB::\fR with \fBIPV6_V6ONLY=0\fR, falling back to IPv4 if IPv6 is
+unavailable), sends UDP lobby announcements via IPv4 broadcast on every
+broadcast-capable IPv4 interface and via IPv6 link-local multicast
+(\fBff02::534e:4953\fR) on every multicast-capable IPv6 interface advertising
+each interface's own address, and ranks each registered game server's
+advertised IPv4 and IPv6 addresses per querying client so multi-homed hosts
+work without configuration.
 .SH OPTIONS
 .TP
 \fB\-b\fR, \fB\-\-bind\fR \fIip|iface\fR
-Bind the listening TCP socket and restrict UDP lobby broadcasts to the
-specified IPv4 address or local network interface name (for example,
-\fB192.168.50.1\fR or \fBeth1\fR).
+Bind the listening TCP socket and restrict UDP lobby broadcast/multicast
+announcements to the specified IPv4 address, IPv6 address (optionally
+bracketed or with a \fB%iface\fR zone ID for link-local addresses), or local
+network interface name (for example, \fB192.168.50.1\fR, \fB::1\fR,
+\fBfe80::1%eth0\fR, or \fBeth1\fR).
 .TP
 \fB\-\-find\-ip\-address\fR
-Print a detected local IPv4 address (falling back to 127.0.0.1 if no
-non-loopback IPv4 interface is up) and exit.
+Print a detected local IPv4 or IPv6 address (falling back to loopback if no
+non-loopback interface is up) and exit.
 .SH FILES
 .PP
 /etc/services -- to identify the gamelobby service port number

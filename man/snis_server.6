@@ -148,12 +148,14 @@ SNIS_ASSET_DIR can cause the program to use a different directory to read
 various assets (models, sounds, etc.) from a different directory allowing
 easy substitution of all art assets.   Default is to use share/snis.
 .PP
-By default, snis_server listens on all interfaces and registers all local
-non-loopback IPv4 addresses with ssgl_server (falling back to 127.0.0.1 if
-no non-loopback interface is up).  To restrict listening and registration
-to a single interface or IPv4 address, pass \fB\-b\fR|\fB\-\-bind\fR
-\fIip|iface\fR (for example, \fB\-\-bind eth1\fR or
-\fB\-\-bind 192.168.50.1\fR).
+By default, snis_server listens dual-stack on all IPv4 and IPv6 interfaces
+(\fB::\fR with \fBIPV6_V6ONLY=0\fR, falling back to IPv4 if IPv6 is
+unavailable) and registers all local non-loopback IPv4 and IPv6 addresses
+with ssgl_server (falling back to loopback if no non-loopback interface is
+up).  To restrict listening and registration to a single interface or
+IPv4/IPv6 address, pass \fB\-b\fR|\fB\-\-bind\fR \fIip|iface\fR (for example,
+\fB\-\-bind eth1\fR, \fB\-\-bind 192.168.50.1\fR, \fB\-\-bind [::1]\fR, or
+\fB\-\-bind fe80::1%eth0\fR).
 .SH SEE ALSO
 .PP
 snis_client(6), ssgl_server(6), snis_multiverse(6), snis-console(6), lsssgl(1).

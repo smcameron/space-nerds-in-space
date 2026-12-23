@@ -178,16 +178,17 @@ rules, one for v4 and one for v6 and you almost certainly want to delete them bo
 Multi-homed and NAT hosts
 -------------------------
 
-By default, ssgl_server, snis_multiverse, and snis_server bind to all
-interfaces and advertise all local IPv4 addresses. When they run on the same
+By default, ssgl_server, snis_multiverse, and snis_server listen dual-stack
+on all IPv4 and IPv6 interfaces (falling back to IPv4 if IPv6 is unavailable)
+and advertise all local IPv4 and IPv6 addresses. When they run on the same
 host (including behind 1:1 NAT or port forwarding), clients automatically try
-the IP address they used to reach ssgl_server first and stagger connection
-attempts across all candidate addresses.
+the address they used to reach ssgl_server first and stagger connection
+attempts across all dual-stack candidate addresses.
 
-If you want to restrict listening, lobby broadcasts, and registration to a
-single interface or IPv4 address, pass -b / --bind <ip|iface> to ssgl_server,
-snis_multiverse, and snis_server (for example, --bind eth1 or
---bind 192.168.50.1).
+If you want to restrict listening, lobby broadcast/multicast announcements, and
+registration to a single interface or IPv4/IPv6 address, pass -b / --bind
+<ip|iface> to ssgl_server, snis_multiverse, and snis_server (for example,
+--bind eth1, --bind 192.168.50.1, --bind ::1, or --bind fe80::1%eth0).
 
 
 Running a bare snis_server process
