@@ -267,7 +267,8 @@ static int ntransport_contracts = 0;
 static int local_net_connections_only = 1; /* tweakable */
 static int no_lobby = 0;
 static int NAT_ghetto_mode = 0;
-static uint32_t bind_ipaddr = 0; /* network byte order; 0 = all interfaces */
+static struct ssgl_ipaddr bind_addr; /* family == SSGL_AF_NONE -> all interfaces */
+static uint32_t bind_scope_id = 0;
 
 static struct multiverse_server_info {
 	int sock;			/* Socket to the snis_multiverse process */
@@ -1366,24 +1367,24 @@ static void set_object_velocity(struct snis_entity *o, double vx, double vy, dou
 
 static void get_peer_name(int connection, char *buffer, size_t buffersize)
 {
-	struct sockaddr_in *peer;
-	struct sockaddr p = { 0 };
+	struct sockaddr_storage p;
+	struct ssgl_ipaddr addr;
+	uint16_t port = 0;
 	socklen_t addrlen = sizeof(p);
 	int rc;
 
-	peer = (struct sockaddr_in *) &p;
-	memset(peer, 0, addrlen); /* Redundant, but shuts up clang scan-build. */
-
-	/* This seems to get the wrong info... not sure what's going wrong */
-	/* Get the game server's ip addr (don't trust what we were told.) */
-	rc = getpeername(connection, (struct sockaddr * __restrict__) &p, &addrlen); 
+	memset(&p, 0, sizeof(p));
+	/* Get the peer address directly from the socket. */
+	rc = getpeername(connection, (struct sockaddr *) &p, &addrlen);
 	if (rc != 0) {
 		/* this happens quite a lot, so SSGL_INFO... */
 		snis_log(SNIS_INFO, "getpeername failed: %s\n", strerror(errno));
 		snprintf(buffer, buffersize, "(UNKNOWN)");
 		return;
 	}
-	snprintf(buffer, buffersize, "%s:%hu", inet_ntoa(peer->sin_addr), ntohs(peer->sin_port));
+	if (ssgl_ipaddr_from_sockaddr((struct sockaddr *) &p, &addr, &port, NULL) != 0 ||
+		ssgl_ipaddr_to_hostport(&addr, port, buffer, buffersize) != 0)
+		snprintf(buffer, buffersize, "(UNKNOWN)");
 }
 
 static char *logprefixstr = NULL;
@@ -1400,7 +1401,7 @@ static char *logprefix(void)
 
 static void log_client_info(__attribute__((unused)) int level, int connection, char *info)
 {
-	char client_ip[50];
+	char client_ip[INET6_ADDRSTRLEN + 16];
 
 	if (level < snis_log_level)
 		return;
@@ -21279,12 +21280,13 @@ static int process_enscript_command(struct game_client *c)
 static void server_builtin_clients(char *cmd)
 {
 	int i, rc;
-	char buf[80];
+	char buf[160];
 	char *station;
-	struct sockaddr_in name;
+	struct sockaddr_storage name;
 	socklen_t namelen;
 	uint16_t port;
-	uint32_t ip;
+	struct ssgl_ipaddr addr;
+	char hostport[INET6_ADDRSTRLEN + 16];
 	int which_client = -1;
 
 	rc = sscanf(cmd, "%*s %d", &which_client);
@@ -21349,21 +21351,18 @@ static void server_builtin_clients(char *cmd)
 			station = "UNKNOWN";
 			break;
 		}
-		ip = 0;
-		port = 0;
+		strlcpy(hostport, "(none)", sizeof(hostport));
 		if (c->socket >= 0) {
 			namelen = sizeof(name);
-			rc = getsockname(c->socket, &name, &namelen);
-			if (rc == 0) {
-				memcpy(&ip, &name.sin_addr, sizeof(ip));
-				ip = ntohl(ip);
-				port = ntohs(name.sin_port);
-			}
+			rc = getsockname(c->socket, (struct sockaddr *) &name, &namelen);
+			if (rc == 0 &&
+				ssgl_ipaddr_from_sockaddr((struct sockaddr *) &name,
+							&addr, &port, NULL) == 0)
+				(void) ssgl_ipaddr_to_hostport(&addr, port,
+							hostport, sizeof(hostport));
 		}
-		snprintf(buf, sizeof(buf), "%s %5d %5d %20s %08x %hhu.%hhu.%hhu.%hhu:%hu", station, i, c->bridge,
-				bridgelist[c->bridge].shipname, c->role,
-				(uint8_t) ((ip >> 24) & 0xff), (uint8_t) ((ip >> 16) & 0xff),
-				(uint8_t) ((ip >> 8) & 0xff), (uint8_t) (ip & 0xff), port);
+		snprintf(buf, sizeof(buf), "%s %5d %5d %20s %08x %s", station, i, c->bridge,
+				bridgelist[c->bridge].shipname, c->role, hostport);
 		send_demon_console_msg(buf);
 		if (which_client >= 0) {
 			for (int j = 0; j < (int) ARRAYSIZE(c->build_info); j++) {
@@ -29579,71 +29578,123 @@ static void service_connection(int connection)
 
 static pthread_t listener_thread;
 
-static int is_local_network(struct sockaddr_in remote_name, int local_socket)
+static int is_local_network(const struct sockaddr *remote_sa, int local_socket)
 {
-	struct sockaddr_in name;
+	struct sockaddr_storage local_ss;
+	struct ssgl_ipaddr remote_addr, local_addr;
+	struct ssgl_iface ifaces[64];
 	socklen_t namelen;
-	uint16_t port;
-	uint32_t ip;
-	char buf[256];
+	uint16_t remote_port = 0, local_port = 0;
+	char buf[INET6_ADDRSTRLEN + 16];
+	int n, i;
 
-	/* Print out the remote socket address */
-	memcpy(&ip, &remote_name.sin_addr, sizeof(ip));
-	ip = ntohl(ip);
-	port = ntohs(remote_name.sin_port);
-	snprintf(buf, sizeof(buf), "%hhu.%hhu.%hhu.%hhu:%hu",
-			(uint8_t) ((ip >> 24) & 0xff), (uint8_t) ((ip >> 16) & 0xff),
-			(uint8_t) ((ip >> 8) & 0xff), (uint8_t) (ip & 0xff), port);
+	if (ssgl_ipaddr_from_sockaddr(remote_sa, &remote_addr, &remote_port, NULL) != 0) {
+		fprintf(stderr, "remote socket: (unknown address family)\n");
+		return 0;
+	}
+	if (ssgl_ipaddr_to_hostport(&remote_addr, remote_port, buf, sizeof(buf)) != 0)
+		strlcpy(buf, "(unknown)", sizeof(buf));
 	fprintf(stderr, "remote socket: %s\n", buf);
 
-	/* Print out the local socket address */
-	namelen = sizeof(name);
-	int rc = getsockname(local_socket, &name, &namelen);
-	if (rc == 0) {
-		memcpy(&ip, &name.sin_addr, sizeof(ip));
-		ip = ntohl(ip);
-		port = ntohs(name.sin_port);
+	namelen = sizeof(local_ss);
+	memset(&local_ss, 0, sizeof(local_ss));
+	if (getsockname(local_socket, (struct sockaddr *) &local_ss, &namelen) == 0 &&
+		ssgl_ipaddr_from_sockaddr((struct sockaddr *) &local_ss,
+					&local_addr, &local_port, NULL) == 0 &&
+		ssgl_ipaddr_to_hostport(&local_addr, local_port, buf, sizeof(buf)) == 0) {
+		fprintf(stderr, "local socket: %s\n", buf);
 	}
-	snprintf(buf, sizeof(buf), "%hhu.%hhu.%hhu.%hhu:%hu",
-			(uint8_t) ((ip >> 24) & 0xff), (uint8_t) ((ip >> 16) & 0xff),
-			(uint8_t) ((ip >> 8) & 0xff), (uint8_t) (ip & 0xff), port);
-	fprintf(stderr, "local socket: %s\n", buf);
 
-	/* Get the local host's interface addresses */
-	struct ifaddrs *ifaddr, *ifa;
-	if (getifaddrs(&ifaddr) == -1) {
+	if (ssgl_ipaddr_is_loopback(&remote_addr)) {
+		fprintf(stderr, "Same network (loopback).\n");
+		return 1;
+	}
+
+	n = ssgl_get_local_ifaces(ifaces, 64, 1);
+	if (n < 0) {
 		fprintf(stderr, "Cannot get local hosts interface addresses\n");
 		return 0;
 	}
-
-	int same_network = 0;
-	for (ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
-		if (ifa->ifa_addr == NULL || ifa->ifa_addr->sa_family != AF_INET)
-			continue;
-
-		struct sockaddr_in *local_addr = (struct sockaddr_in *)ifa->ifa_addr;
-		struct sockaddr_in *netmask_addr = (struct sockaddr_in *)ifa->ifa_netmask;
-
-		if (local_addr == NULL || netmask_addr == NULL)
-			continue;
-
-		unsigned long local_ip_net_order = local_addr->sin_addr.s_addr;
-		unsigned long netmask_net_order = netmask_addr->sin_addr.s_addr;
-		unsigned long remote_ip_net_order = remote_name.sin_addr.s_addr;
-
-		unsigned long local_network_addr = local_ip_net_order & netmask_net_order;
-		unsigned long remote_network_addr = remote_ip_net_order & netmask_net_order;
-
-		if (local_network_addr == remote_network_addr) {
-			same_network = 1;
-			fprintf(stderr, "Same network, netmask = 0x%08x.\n", ntohl(netmask_net_order));
-			break;
+	for (i = 0; i < n; i++) {
+		if (ssgl_ipaddr_same_subnet(&remote_addr, &ifaces[i].addr,
+					&ifaces[i].netmask)) {
+			fprintf(stderr, "Same network.\n");
+			return 1;
 		}
 	}
-	freeifaddrs(ifaddr);
-	if (!same_network)
-		fprintf(stderr, "Different network.\n");
-	return same_network;
+	fprintf(stderr, "Different network.\n");
+	return 0;
+}
+
+static int bind_listener_port(uint16_t port)
+{
+	int fd, on = 1, v6only;
+
+	if (bind_addr.family != SSGL_AF_NONE) {
+		struct sockaddr_storage ss;
+		socklen_t sslen = 0;
+
+		if (ssgl_ipaddr_to_sockaddr(&bind_addr, port, bind_scope_id,
+					&ss, &sslen) != 0)
+			return -1;
+		fd = socket(ss.ss_family, SOCK_STREAM, IPPROTO_TCP);
+		if (fd < 0)
+			return -1;
+		(void) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+		if (ss.ss_family == AF_INET6) {
+			v6only = 1;
+			(void) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY,
+					&v6only, sizeof(v6only));
+		}
+		if (bind(fd, (struct sockaddr *) &ss, sslen) == 0)
+			return fd;
+		fprintf(stderr, "snis_server: bind on rendezvous socket failed: %d:%s\n",
+			errno, strerror(errno));
+		close(fd);
+		return -1;
+	}
+
+	/* Default: dual-stack wildcard (:: with IPV6_V6ONLY=0), fallback to IPv4. */
+	fd = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+	if (fd >= 0) {
+		struct sockaddr_in6 sin6;
+
+		v6only = 0;
+		(void) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+		(void) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+		memset(&sin6, 0, sizeof(sin6));
+		sin6.sin6_family = AF_INET6;
+		sin6.sin6_addr = in6addr_any;
+		sin6.sin6_port = htons(port);
+		if (bind(fd, (struct sockaddr *) &sin6, sizeof(sin6)) == 0)
+			return fd;
+		if (errno == EADDRINUSE) {
+			close(fd);
+			return -1;
+		}
+		close(fd);
+	}
+
+	fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (fd < 0) {
+		fprintf(stderr, "socket returned -1, %d %s\n", errno, strerror(errno));
+		return -1;
+	}
+	(void) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+	{
+		struct sockaddr_in sin;
+
+		memset(&sin, 0, sizeof(sin));
+		sin.sin_family = AF_INET;
+		sin.sin_addr.s_addr = INADDR_ANY;
+		sin.sin_port = htons(port);
+		if (bind(fd, (struct sockaddr *) &sin, sizeof(sin)) == 0)
+			return fd;
+		fprintf(stderr, "snis_server: bind on rendezvous socket failed: %d:%s\n",
+			errno, strerror(errno));
+		close(fd);
+	}
+	return -1;
 }
 
 /* This thread listens for incoming client connections, and
@@ -29652,14 +29703,11 @@ static int is_local_network(struct sockaddr_in remote_name, int local_socket)
  */
 static void *listener_thread_fn(__attribute__((unused)) void *unused)
 {
-	int rendezvous, connection, rc;
-        struct sockaddr_in remote_addr;
-        socklen_t remote_addr_len;
-	uint16_t port;
-	struct addrinfo hints;
-	struct addrinfo *result, *rp;
-	int loop_count, s, port_bound;
-	char portstr[20];
+	int rendezvous = -1, connection, rc;
+	struct sockaddr_storage remote_addr;
+	socklen_t remote_addr_len;
+	uint16_t port = 0;
+	int loop_count, port_bound;
 
         snis_log(SNIS_INFO, "snis_server starting\n");
 	if (default_snis_server_port != -1) {
@@ -29672,70 +29720,16 @@ static void *listener_thread_fn(__attribute__((unused)) void *unused)
 	 */
 	port_bound = 0;
 	for (loop_count = 0; loop_count < 10000; loop_count++) {
-
-		/* 
-		 * choose a random port in the "Dynamic and/or Private" range
-		 * see http://www.iana.org/assignments/port-numbers or in another
-		 * range if --portrange option is used.
-		 */
 		if (default_snis_server_port == -1)
-			/* TODO: figure out how to ensure snis_server instance port numbers
-			 * do not collide with each other.
-			 */
 			port = snis_randn(snis_server_port_max - snis_server_port_min) + snis_server_port_min;
 		else
 			port = default_snis_server_port;
 		snis_log(SNIS_INFO, "Trying port %d\n", port);
-		snprintf(portstr, sizeof(portstr), "%d", port);
-		memset(&hints, 0, sizeof(struct addrinfo));
-		hints.ai_socktype = SOCK_STREAM;
-		hints.ai_protocol = 0;          /* Any protocol */
-		hints.ai_canonname = NULL;
-		hints.ai_addr = NULL;
-		hints.ai_next = NULL;
-
-		if (bind_ipaddr != 0) {
-			char bind_str[INET_ADDRSTRLEN];
-
-			inet_ntop(AF_INET, &bind_ipaddr, bind_str, sizeof(bind_str));
-			hints.ai_family = AF_INET;
-			hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
-			s = getaddrinfo(bind_str, portstr, &hints, &result);
-		} else {
-			hints.ai_family = AF_UNSPEC;    /* Allow IPv4 or IPv6 */
-			hints.ai_flags = AI_PASSIVE | AI_NUMERICSERV;    /* For wildcard IP address */
-			s = getaddrinfo(NULL, portstr, &hints, &result);
-		}
-		if (s != 0) {
-			snis_log(SNIS_ERROR, "getaddrinfo: %s\n", gai_strerror(s));
-			exit(EXIT_FAILURE);
-		}
-
-		/* getaddrinfo() returns a list of address structures.
-		 * Try each address until we successfully bind(2).
-		 * If socket(2) (or bind(2)) fails, we (close the socket
-		 * and) try the next address. 
-		 */
-
-		for (rp = result; rp != NULL; rp = rp->ai_next) {
-			rendezvous = socket(rp->ai_family, rp->ai_socktype, rp->ai_protocol);
-			if (rendezvous == -1) {
-				fprintf(stderr, "socket returned -1, %d %s\n", errno, strerror(errno));
-				continue;
-			}
-
-			rc = bind(rendezvous, rp->ai_addr, rp->ai_addrlen);
-			if (rc == 0) {
-				port_bound = 1;
-				break;                  /* Success */
-			}
-			fprintf(stderr, "snis_server: bind on rendezvous socket returned %d: %d:%s\n",
-					rc, errno, strerror(errno));
-			close(rendezvous);
-		}
-		freeaddrinfo(result);
-		if (rp != NULL)
+		rendezvous = bind_listener_port(port);
+		if (rendezvous >= 0) {
+			port_bound = 1;
 			break;
+		}
 	}
 
 	if (!port_bound) {
@@ -29772,14 +29766,8 @@ static void *listener_thread_fn(__attribute__((unused)) void *unused)
 			ssgl_sleep(1);
 			continue;
 		}
-		if (remote_addr_len != sizeof(remote_addr)) {
-			snis_log(SNIS_ERROR, "strange socket address length %d\n", remote_addr_len);
-			/* shutdown(connection, SHUT_RDWR);
-			close(connection);
-			continue; */
-		}
 		if (local_net_connections_only &&
-			!is_local_network(remote_addr, connection)) {
+			!is_local_network((struct sockaddr *) &remote_addr, connection)) {
 			fprintf(stderr, "Connection from non-local network IP dropped.\n");
 			shutdown(connection, SHUT_RDWR);
 			close(connection);
@@ -30135,15 +30123,17 @@ static void register_with_game_lobby(char *lobbyhost, int port,
 	strlcpy(gs.location, location, 20);
 	strcpy(gs.game_type, "SNIS");
 
-	if (bind_ipaddr != 0) {
-		char ip_str[INET6_ADDRSTRLEN];
+	if (bind_addr.family != SSGL_AF_NONE) {
+		char hp[INET6_ADDRSTRLEN + 16];
 
-		ssgl_ipaddr_from_ipv4(&gs.ipaddr, bind_ipaddr);
-		gs.ipaddrs[0] = gs.ipaddr;
+		gs.ipaddr = bind_addr;
+		gs.ipaddrs[0] = bind_addr;
 		gs.nipaddrs = 1;
-		ssgl_ipaddr_to_str(&gs.ipaddr, ip_str, sizeof(ip_str));
-		fprintf(stderr, "%s: Registering pinned IP/port %s:%d\n",
-			logprefix(), ip_str, port);
+		if (ssgl_ipaddr_to_hostport(&bind_addr, (uint16_t) port,
+					hp, sizeof(hp)) != 0)
+			strlcpy(hp, "(invalid)", sizeof(hp));
+		fprintf(stderr, "%s: Registering pinned IP/port %s\n",
+			logprefix(), hp);
 	} else {
 		/* Leave ipaddr/nipaddrs zero so ssgl_register_gameserver() dynamically
 		 * refreshes all local addresses on every heartbeat.
@@ -34508,7 +34498,7 @@ static void process_options(int argc, char *argv[])
 			exit(0);
 			break; /* not reached */
 		case 'b':
-			if (ssgl_resolve_bind_ipv4(optarg, &bind_ipaddr) != 0) {
+			if (ssgl_resolve_bind_addr(optarg, &bind_addr, &bind_scope_id) != 0) {
 				fprintf(stderr,
 					"snis_server: invalid bind address or interface '%s'\n",
 					optarg);
