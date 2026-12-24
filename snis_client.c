@@ -6692,7 +6692,7 @@ static void ui_set_widget_displaymode(void *widget, int display_mode)
 	ui_element_set_displaymode(uie, display_mode);
 }
 
-static void ui_set_widget_tooltip(void *widget, char *tooltip)
+static void ui_set_widget_tooltip(void *widget, const char *tooltip)
 {
 	struct ui_element *uie;
 

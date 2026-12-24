@@ -138,8 +138,8 @@ GLOBAL void ui_element_list_clear_focus(struct ui_element_list *list);
  * give it keyboard focus.  The difference between this and ui_set_focus is
  * this one uses the widget pointer, not the ui_element pointer. */
 GLOBAL void ui_set_widget_focus(struct ui_element_list *list, void *widget);
-/* Set a ui element's tooltip */
-GLOBAL void ui_element_set_tooltip(struct ui_element *e, char *tooltip);
+/* Set a ui element's tooltip (copies string; no-op if unchanged) */
+GLOBAL void ui_element_set_tooltip(struct ui_element *e, const char *tooltip);
 /* Scan a linked list of ui elements and for each one that: has keyboard focus,
  * has a keypress_fn, has the current displaymode, and is not hidden, call its
  * keypress function. Or, if it was the TAB key pressed, then advance the keyboard

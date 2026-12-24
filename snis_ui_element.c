@@ -143,7 +143,10 @@ void ui_element_list_free(struct ui_element_list *list)
 	if (list == NULL)
 		return;
 	n = list->next;
-	free(list->element);
+	if (list->element) {
+		free(list->element->tooltip);
+		free(list->element);
+	}
 	free(list);
 	ui_element_list_free(n);
 }
@@ -180,16 +183,18 @@ void ui_element_list_maybe_change_hover_state(struct ui_element_list *list, int 
 	}
 }
 
-void ui_element_set_tooltip(struct ui_element *element, char *tooltip)
+void ui_element_set_tooltip(struct ui_element *element, const char *tooltip)
 {
-	if (element->tooltip) {
+	if (!element)
+		return;
+	if (!tooltip || tooltip[0] == '\0') {
 		free(element->tooltip);
 		element->tooltip = NULL;
+		return;
 	}
-	if (!tooltip)
+	if (element->tooltip && strcmp(element->tooltip, tooltip) == 0)
 		return;
-	if (strcmp(tooltip, "") == 0)
-		return;
+	free(element->tooltip);
 	element->tooltip = strdup(tooltip);
 }
 
