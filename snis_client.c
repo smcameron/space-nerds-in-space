@@ -25109,7 +25109,7 @@ static void init_net_setup_ui(void)
 	char *preferred_shipname = snis_prefs_read_default_ship_name(xdg_base_ctx);
 
 	memset(net_setup_ui.lobbyname, 0, sizeof(net_setup_ui.lobbyname));
-	strcpy(net_setup_ui.lobbyname, "localhost");
+	strlcpy(net_setup_ui.lobbyname, lobbyhost, sizeof(net_setup_ui.lobbyname));
 	strcpy(net_setup_ui.solarsystem, "");
 	y += yinc;
 	net_setup_ui.lobbyservername =
@@ -25425,8 +25425,10 @@ static void start_snis_process_terminator(void *x)
 static void connect_client_btn_pressed(__attribute__((unused)) void *x)
 {
 	/* Copy from the lobby host/port info from options screen to net setup screen */
-	strcpy(net_setup_ui.lobbyname, child_process_options.lobbyhost);
-	strcpy(net_setup_ui.lobbyportstr, child_process_options.lobbyport);
+	snis_text_input_box_set_contents(net_setup_ui.lobbyservername,
+					child_process_options.lobbyhost);
+	snis_text_input_box_set_contents(net_setup_ui.lobbyport,
+					child_process_options.lobbyport);
 	displaymode = DISPLAYMODE_NETWORK_SETUP;
 }
 
@@ -29441,6 +29443,8 @@ static void process_options(int argc, char *argv[])
 			lobbyhost = optarg;
 			if (!lobbyhost)
 				usage();
+			strlcpy(child_process_options.lobbyhost, lobbyhost,
+				sizeof(child_process_options.lobbyhost));
 			break;
 		case 'L':
 			avoid_lobby = 1;
