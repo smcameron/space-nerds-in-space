@@ -22,6 +22,7 @@
 #define _GNU_SOURCE
 #include <string.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <inttypes.h>
 #include <ctype.h>
@@ -6773,8 +6774,10 @@ static void lobby_hide_server_list_widgets(void)
 {
 	int r;
 
-	for (r = 0; r < LOBBY_MAX_VISIBLE_SERVERS; r++)
+	for (r = 0; r < LOBBY_MAX_VISIBLE_SERVERS; r++) {
 		ui_hide_widget(lobby_ui.lobby_server_button[r]);
+		ui_set_widget_tooltip(lobby_ui.lobby_server_button[r], NULL);
+	}
 	ui_hide_widget(lobby_ui.lobby_prev_page_button);
 	ui_hide_widget(lobby_ui.lobby_next_page_button);
 	ui_hide_widget(lobby_ui.lobby_connect_to_server_button);
@@ -6850,6 +6853,124 @@ static void format_server_addresses_summary(const struct ssgl_game_server *gs,
 			break;
 		len += (size_t) written;
 	}
+}
+
+static void tooltip_appendf(char *out, size_t outlen, size_t *len,
+				const char *fmt, ...)
+{
+	va_list ap;
+	int written;
+
+	if (*len + 1 >= outlen)
+		return;
+	va_start(ap, fmt);
+	written = vsnprintf(out + *len, outlen - *len, fmt, ap);
+	va_end(ap);
+	if (written <= 0)
+		return;
+	if ((size_t) written >= outlen - *len)
+		*len = outlen - 1;
+	else
+		*len += (size_t) written;
+}
+
+static void format_lobby_server_tooltip(const struct ssgl_game_server *gs,
+					int is_selected, int protocol_mismatch,
+					char *out, size_t outlen)
+{
+	struct ssgl_ipaddr addrs[SSGL_MAX_IPADDRS];
+	char ip_str[INET6_ADDRSTRLEN];
+	size_t len = 0;
+	int naddrs = 0, nv4 = 0, nv6 = 0;
+	int k, limit, observed_listed = 0;
+
+	if (outlen == 0)
+		return;
+	out[0] = '\0';
+
+	if (gs->nipaddrs > 0) {
+		limit = gs->nipaddrs;
+		if (limit > SSGL_MAX_IPADDRS)
+			limit = SSGL_MAX_IPADDRS;
+		for (k = 0; k < limit; k++) {
+			if (gs->ipaddrs[k].family == SSGL_AF_IPV4 ||
+				gs->ipaddrs[k].family == SSGL_AF_IPV6)
+				addrs[naddrs++] = gs->ipaddrs[k];
+		}
+	} else if (gs->ipaddr.family == SSGL_AF_IPV4 ||
+			gs->ipaddr.family == SSGL_AF_IPV6) {
+		addrs[naddrs++] = gs->ipaddr;
+	}
+
+	for (k = 0; k < naddrs; k++) {
+		if (addrs[k].family == SSGL_AF_IPV4)
+			nv4++;
+		else if (addrs[k].family == SSGL_AF_IPV6)
+			nv6++;
+		if (ssgl_ipaddr_equal(&addrs[k], &gs->real_ipaddr))
+			observed_listed = 1;
+	}
+
+	tooltip_appendf(out, outlen, &len, "INSTANCE: %s\n", gs->game_instance);
+	tooltip_appendf(out, outlen, &len, "LOCATION: %s\n", gs->location);
+	if (gs->server_nickname[0] != '\0' && strcmp(gs->server_nickname, "-") != 0)
+		tooltip_appendf(out, outlen, &len, "NICKNAME: %s\n", gs->server_nickname);
+	if (protocol_mismatch)
+		tooltip_appendf(out, outlen, &len,
+				"PROTOCOL: %s (MISMATCH, CLIENT: %s)\n",
+				gs->protocol_version, SNIS_PROTOCOL_VERSION);
+	else
+		tooltip_appendf(out, outlen, &len, "PROTOCOL: %s\n", gs->protocol_version);
+	tooltip_appendf(out, outlen, &len, "CONNECTIONS: %u\n", gs->nconnections);
+	tooltip_appendf(out, outlen, &len, "PORT: %u\n", (unsigned int) ntohs(gs->port));
+	if (gs->flags & SSGL_GS_FLAG_SAME_HOST_AS_LOBBY)
+		tooltip_appendf(out, outlen, &len, "HOST: SAME HOST AS LOBBY\n");
+
+	if (naddrs == 0) {
+		tooltip_appendf(out, outlen, &len, "ADDRESSES: (NONE)\n");
+	} else {
+		if (nv4 > 0) {
+			tooltip_appendf(out, outlen, &len, "%s\n",
+					nv4 > 1 ? "IPV4 ADDRESSES:" : "IPV4 ADDRESS:");
+			for (k = 0; k < naddrs; k++) {
+				const char *tag;
+
+				if (addrs[k].family != SSGL_AF_IPV4)
+					continue;
+				if (ssgl_ipaddr_to_str(&addrs[k], ip_str, sizeof(ip_str)) != 0)
+					continue;
+				tag = (naddrs > 1 && ssgl_ipaddr_equal(&addrs[k], &gs->ipaddr)) ?
+					" (PRIMARY)" : "";
+				tooltip_appendf(out, outlen, &len, "  %s%s\n", ip_str, tag);
+			}
+		}
+		if (nv6 > 0) {
+			tooltip_appendf(out, outlen, &len, "%s\n",
+					nv6 > 1 ? "IPV6 ADDRESSES:" : "IPV6 ADDRESS:");
+			for (k = 0; k < naddrs; k++) {
+				const char *tag;
+
+				if (addrs[k].family != SSGL_AF_IPV6)
+					continue;
+				if (ssgl_ipaddr_to_str(&addrs[k], ip_str, sizeof(ip_str)) != 0)
+					continue;
+				tag = (naddrs > 1 && ssgl_ipaddr_equal(&addrs[k], &gs->ipaddr)) ?
+					" (PRIMARY)" : "";
+				tooltip_appendf(out, outlen, &len, "  %s%s\n", ip_str, tag);
+			}
+		}
+	}
+
+	if (ssgl_ipaddr_is_valid_host(&gs->real_ipaddr) && !observed_listed &&
+		ssgl_ipaddr_to_str(&gs->real_ipaddr, ip_str, sizeof(ip_str)) == 0)
+		tooltip_appendf(out, outlen, &len, "LOBBY OBSERVED IP: %s\n", ip_str);
+
+	if (protocol_mismatch)
+		tooltip_appendf(out, outlen, &len, "\nCANNOT CONNECT - PROTOCOL MISMATCH");
+	else if (is_selected)
+		tooltip_appendf(out, outlen, &len, "\nSELECTED - CLICK CONNECT TO SERVER");
+	else
+		tooltip_appendf(out, outlen, &len, "\nCLICK TO SELECT THIS SERVER");
 }
 
 #define LINEHEIGHT 30
@@ -6982,10 +7103,12 @@ static void show_lobbyscreen(void)
 		for (r = 0; r < LOBBY_MAX_VISIBLE_SERVERS; r++) {
 			struct ssgl_game_server *gs;
 			char ip_str[INET6_ADDRSTRLEN];
+			char tooltip[1536];
 			int idx, is_selected, row_color, row_y, text_y, is_v6;
 
 			if (r >= nvisible) {
 				ui_hide_widget(lobby_ui.lobby_server_button[r]);
+				ui_set_widget_tooltip(lobby_ui.lobby_server_button[r], NULL);
 				continue;
 			}
 			gs = &visible_servers[r];
@@ -6997,8 +7120,13 @@ static void show_lobbyscreen(void)
 			text_y = row_y + (int) (txy(LOBBY_ROW_HEIGHT) / 1.7);
 			is_v6 = (gs->ipaddr.family == SSGL_AF_IPV6);
 
+			protocol_mismatch = strncmp(gs->protocol_version, SNIS_PROTOCOL_VERSION,
+							sizeof(gs->protocol_version)) != 0;
+			format_lobby_server_tooltip(gs, is_selected, protocol_mismatch,
+							tooltip, sizeof(tooltip));
 			ui_unhide_widget(lobby_ui.lobby_server_button[r]);
 			snis_button_set_color(lobby_ui.lobby_server_button[r], row_color);
+			ui_set_widget_tooltip(lobby_ui.lobby_server_button[r], tooltip);
 
 			if (ssgl_ipaddr_to_str(&gs->ipaddr, ip_str, sizeof(ip_str)) != 0)
 				strlcpy(ip_str, "0.0.0.0", sizeof(ip_str));
@@ -7031,8 +7159,6 @@ static void show_lobbyscreen(void)
 			draw_string_fit_width(msg, NANO_FONT, PICO_FONT,
 						txx(LOBBY_COL_INSTANCE_X), text_y,
 						txx(LOBBY_COL_PROTO_X - LOBBY_COL_INSTANCE_X - 8));
-			protocol_mismatch = strncmp(gs->protocol_version, SNIS_PROTOCOL_VERSION,
-							sizeof(gs->protocol_version)) != 0;
 			if (timer & 0x04 || !protocol_mismatch) {
 				if (protocol_mismatch)
 					sng_set_foreground(ORANGERED);
@@ -15320,7 +15446,7 @@ static void init_lobby_ui(void)
 						UI_COLOR(lobby_hover_color));
 		snis_button_set_sound(lobby_ui.lobby_server_button[r], UISND2);
 		ui_add_button(lobby_ui.lobby_server_button[r], DISPLAYMODE_LOBBYSCREEN,
-				"CLICK TO SELECT THIS SERVER");
+				NULL);
 		ui_hide_widget(lobby_ui.lobby_server_button[r]);
 	}
 }
@@ -18225,6 +18351,8 @@ static void draw_tooltip_color(int mousex, int mousey, char *tooltip, int color)
 	y = y + txy(20);
 	if (y + height > SCREEN_HEIGHT)
 		y = SCREEN_HEIGHT - height;
+	if (y < 0)
+		y = 0;
 
 	sng_set_foreground(BLACK);
 	snis_draw_rectangle(1, x, y, width, height);
