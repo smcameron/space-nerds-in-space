@@ -1969,13 +1969,28 @@ static void graph_dev_raster_black_hole(const struct mat44 *mat_mvp, struct mesh
 }
 
 static void graph_dev_raster_exhaust_plume(const struct mat44 *mat_mvp, const struct mat44 *mat_mv,
-					struct mesh *m, struct material *material)
+					struct entity *e)
 {
-	struct mesh_gl_info *ptr = m->graph_ptr;
-	struct material_exhaust_plume *plume = &material->exhaust_plume;
+	struct mesh *m = e->m;
+	struct material *material = e->material_ptr;
+	struct mesh_gl_info *ptr;
+	struct material_exhaust_plume *plume;
+	float seed_offset;
+	float noise_seed;
 
+	if (!m || !material)
+		return;
+	ptr = m->graph_ptr;
 	if (!ptr)
 		return;
+	plume = &material->exhaust_plume;
+
+	/* Offset u_NoiseSeed from the ship-local attachment position so plumes on
+	 * multi-thruster ships do not render identically while sharing one material.
+	 */
+	seed_offset = fmodf(e->e_pos.v.x * 1.37f + e->e_pos.v.y * 2.93f +
+			    e->e_pos.v.z * 4.71f, 10.0f);
+	noise_seed = plume->noise_seed + seed_offset;
 
 	glEnable(GL_DEPTH_TEST);
 	glDepthMask(GL_FALSE); /* blended: test against depth but do not write it */
@@ -1991,7 +2006,7 @@ static void graph_dev_raster_exhaust_plume(const struct mat44 *mat_mvp, const st
 	glUniform3f(exhaust_plume_shader.tint_color_id, plume->tint.red, plume->tint.green, plume->tint.blue);
 	glUniform1f(exhaust_plume_shader.core_brightness_id, plume->core_brightness);
 	glUniform1f(exhaust_plume_shader.plume_length_id, plume->plume_length);
-	glUniform1f(exhaust_plume_shader.noise_seed_id, plume->noise_seed);
+	glUniform1f(exhaust_plume_shader.noise_seed_id, noise_seed);
 	glUniform1f(exhaust_plume_shader.diamond_spacing_id, plume->shock_diamond_spacing);
 	glUniform1f(exhaust_plume_shader.diamond_intensity_id, plume->shock_diamond_intensity);
 	glUniform1f(exhaust_plume_shader.filmic_tonemapping_id, (float) filmic_tonemapping);
@@ -3033,7 +3048,7 @@ static void graph_dev_raster_triangle_mesh(struct entity_context *cx, struct ent
 				} else if (is_black_hole) {
 					graph_dev_raster_black_hole(rtp.mat_mvp, e->m, e->material_ptr);
 				} else if (is_exhaust_plume) {
-					graph_dev_raster_exhaust_plume(rtp.mat_mvp, rtp.mat_mv, e->m, e->material_ptr);
+					graph_dev_raster_exhaust_plume(rtp.mat_mvp, rtp.mat_mv, e);
 				} else if (is_ship_death) {
 					graph_dev_raster_ship_death(cx, transform, e);
 				} else if (atmosphere && !rtp.textures_not_ready) {

@@ -73,12 +73,12 @@ void main()
 
 	/* Dynamic tip flutter: rapid per-frame length jitter and turbulent flutter */
 	float ang_rad = angular * 6.2831853;
-	float tip_jitter = hash21(vec2(floor(u_NoiseSeed), 41.7));
+	float tip_jitter = hash21(vec2(u_NoiseSeed, 41.7));
 	float tip_flutter = sin(ang_rad * 3.0 + u_NoiseSeed * 25.0) * 0.05 +
 			    cos(ang_rad * 5.0 - u_NoiseSeed * 18.0) * 0.03;
 	float max_len = max(u_PlumeLength, 0.05);
 	float dynamic_len = max_len * (0.86 + 0.22 * tip_jitter + tip_flutter);
-	float fade_start = dynamic_len * (0.55 + 0.12 * hash21(vec2(floor(u_NoiseSeed), 93.3)));
+	float fade_start = dynamic_len * (0.55 + 0.12 * hash21(vec2(u_NoiseSeed, 93.3)));
 	float axial_fade = 1.0 - smoothstep(fade_start, dynamic_len, axial);
 	axial_fade *= (1.0 - smoothstep(0.90, 1.0, axial));
 
