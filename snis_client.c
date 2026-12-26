@@ -25394,6 +25394,14 @@ static void init_net_setup_ui(void)
 	ui_add_text_input_box(net_setup_ui.lobbyport, DISPLAYMODE_NETWORK_SETUP);
 	ui_add_text_input_box(net_setup_ui.shipname_box, DISPLAYMODE_NETWORK_SETUP);
 	ui_add_text_input_box(net_setup_ui.password_box, DISPLAYMODE_NETWORK_SETUP);
+	ui_set_widget_tooltip(net_setup_ui.password_box,
+			"SHIP PASSWORD (SCRAM-SHA-256 AUTHENTICATION)\n"
+			"YOUR PASSWORD IS NEVER SENT OR STORED IN PLAINTEXT.\n"
+			"LOGIN USES A SALTED CHALLENGE-RESPONSE HANDSHAKE.\n"
+			"HOWEVER, THE CONNECTION ITSELF IS NOT ENCRYPTED\n"
+			"(NO TLS), PASSWORDS ARE SHOWN ON SCREEN AND SHARED\n"
+			"AMONG CREW MEMBERS. DO NOT REUSE AN IMPORTANT OR\n"
+			"PERSONAL PASSWORD.");
 
 	ui_add_text_input_box(net_setup_ui.snis_server_name_input, DISPLAYMODE_NETWORK_SETUP);
 	ui_add_text_input_box(net_setup_ui.snis_server_port_input, DISPLAYMODE_NETWORK_SETUP);
@@ -25471,7 +25479,7 @@ static void show_network_setup(void)
 	}
 	sng_abs_xy_draw_string("SHIP NAME", TINY_FONT, txx(20), txy(470));
 	sng_abs_xy_draw_string("PASSWORD", TINY_FONT, txx(20), txy(520));
-	sng_abs_xy_draw_string("NOTE: THE \"PASSWORD\" IS NOT CRYPTOGRAPHICALLY SECURE", NANO_FONT, txx(20), txy(540));
+	sng_abs_xy_draw_string("NOTE: UNENCRYPTED CONNECTION - DO NOT REUSE PASSWORDS", NANO_FONT, txx(20), txy(540));
 
 	sanitize_string(net_setup_ui.solarsystem);
 	sanitize_string(net_setup_ui.lobbyname);

@@ -15,10 +15,11 @@ to client processes.  The serverhost parameter is the hostname of the host
 running the ssgl_server game lobby process.  The shipname parameter is the name
 of the ship in the game universe to which the client should connect (if the ship
 does not exist, one is created).  The password is the password for the ship in the
-game. This is an insecure "password", transmitted in plaintext.  The first client
-on a ship establishes a ship name and password, subsequent clients join the ship.
-(Mistyping either the shipname or the password will result in a new ship being
-created with the wrong name/password.)
+game.  Authentication uses a SCRAM-SHA-256 challenge-response handshake, so the
+password is not transmitted or stored in plaintext; however, the game connection
+itself is not encrypted (no TLS), so you should not reuse important passwords.
+The first client on a ship establishes a ship name and password, and subsequent
+clients join the ship using the same credentials.
 .SH Examples:
 .TP
 - Ordinary invocation:

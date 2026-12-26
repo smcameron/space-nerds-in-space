@@ -353,24 +353,30 @@ with TCP_NODELAY option set.
 <pre>
 <table align=center, width=75%, border=1>
 <tr>
-<td>u16</td>
+<td>u8</td>
 <td>OPCODE = 104 (UPDATE PLAYER)</td>
 </tr>
-<tr><td>u8</td><td>new_ship</td>
-<tr><td>u8</td><td>warpgate_number</td>
+<tr><td>u8</td><td>new_ship</td></tr>
+<tr><td>u8</td><td>warpgate_number</td></tr>
+<tr><td>u8</td><td>requested_faction</td></tr>
 <tr>
-<td>u32</td><td>ROLE (bitmap of roles)</td>
+<td>u32</td><td>ROLE (bitmap of roles, network byte order)</td>
 </tr>
 <tr>
 <td>u8 (20)</td>
 <td>Ship name (20 chars, null terminated)</td>
 </tr>
 <tr>
-<td>u8 (20)</td>
-<td>Plaintext "password" (20 chars, null terminated)</td>
+<td>u8 (24)</td>
+<td>Random SCRAM-SHA-256 client nonce (the plaintext password is never sent)</td>
 </tr>
 </table>
 </pre>
+<li>Client completes the SCRAM-SHA-256 challenge-response handshake
+(<code>struct auth_challenge_packet</code>,
+<code>struct auth_response_packet</code>, and
+<code>struct auth_result_packet</code>) and verifies the mutual
+<code>server_sig</code>.
 <li>This completes the client side connection initiation protocol.
 The client then starts two threads, one to read from the gameserver
 socket, and one to write to the gameserver socket.
@@ -384,15 +390,16 @@ socket, and one to write to the gameserver socket.
 protocol version.  If they do not match, the connection is closed.
 <li>UPDATE PLAYER packet is read, opcode is checked to be 104 (if
 not connection is closed).
-<li>The ship name and password fields are
-forcibly null terminated in each fields last byte (19).
-<li>The ship
-name and password are verified to contain only alphanumeric
-characters (via isalnum()) -- if not, connection is closed.
-<li>The ship name and password are looked up to see if already present
-in the game universe.  If so, client is "joined" to the existing crew,
-otherwise a new ship is created in the game universe and the client is
-"joined" to that crew.
+<li>The ship name field is forcibly null terminated in its last byte
+(19) and validated.
+<li>The ship is looked up by
+<code>ship_key = SHA-256("snis-ship-v1:" || shipname)</code>.
+<li>The server completes the SCRAM-SHA-256 registration or login
+handshake (sending <code>struct auth_challenge_packet</code>, reading
+<code>struct auth_response_packet</code>, verifying the client's proof
+against the stored salted verifier for logins, and returning
+<code>server_sig</code> in <code>struct auth_result_packet</code>)
+before creating or joining the bridge.
 <li>A CLIENT_ID packet is sent to the client.  NOTE: All objects in the
 SNIS game universe have a 32-bit unsigned integer unique ID.  The purpose
 of the CLIENT_ID packet is for the server to let the client know the unique
@@ -652,9 +659,10 @@ An authoritative list of opcodes may be found in snis_packet.h
 <tr><td>0</td><td>b</td><td>104</td></tr>
 <tr><td>1</td><td>b</td><td>New Ship</td></tr>
 <tr><td>2</td><td>b</td><td>Warpgate Number</td></tr>
-<tr><td>3</td><td>w</td><td>Role bitmap</td></tr>
-<tr><td>7</td><td>s</td><td>x</td><td>ship name (20 chars)</td></tr>
-<tr><td>27</td><td>S</td><td>y</td><td>password (20 chars)</td></tr>
+<tr><td>3</td><td>b</td><td>Requested Faction</td></tr>
+<tr><td>4</td><td>w</td><td>Role bitmap (network byte order)</td></tr>
+<tr><td>8</td><td>u8[20]</td><td>ship name (20 chars, null terminated)</td></tr>
+<tr><td>28</td><td>u8[24]</td><td>client_nonce (24-byte random SCRAM-SHA-256 nonce)</td></tr>
 </table>
 
 <h4>105 ACK PLAYER (not used)</h4>

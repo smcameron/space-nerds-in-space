@@ -564,11 +564,12 @@ in snis_client.c)
 
 <p>This thread connects to the selected snis_server instance, writes the SNIS_PROTOCOL_VERSION to this socket,
 then sends an OPCODE_UPDATE_PLAYER with some parameters to indicate whether this is a request to create a new
-player ship or to join an existing ship, the requested client roles, the ship name and ship password and which
+player ship or to join an existing ship, the requested client roles, the ship name and a random 24-byte client nonce and which
 warp gate number if traversing from one snis_server to another (or 0xff when first joining the game when there
 is no warp gate).
 
-<p>This thread then creates two more threads, a reader and a writer thread for communicating with the
+<p>The client then completes the SCRAM-SHA-256 challenge-response handshake (never sending the plaintext password)
+before creating two more threads, a reader and a writer thread for communicating with the
 connected snis_server instance.
 
 <p>Then it sends a list of the opcodes this client knows about and their formats (the server will cross
@@ -1561,7 +1562,6 @@ the same element. The bridgelist[] array is defined in snis_server.c.
 <pre>
 static struct bridge_data {
 	unsigned char shipname[20];	/* Name of this ship */
-	unsigned char password[20];	/* Password for this ship (plaintext) */
 	uint32_t shipid;		/* ID of this ship */
 	struct damcon_data damcon;	/* All the damage control objects for this ship */
 	int last_incoming_fire_sound_time; /* prevents incoming fire warning from sounding too frequently */
@@ -2376,8 +2376,9 @@ bridge which resides in one snis_server instance must somehow be transplanted in
 snis_server instance. And it must work for multiple bridges.  All the snis_client instances
 that make up a brdige must disconnect from one snis_server, and connect to another.
 
-<p>The basic gist of it is that snis_server maintains a small database of bridge-states,
-keyed by a hash of the ship name, password, and salt. Periodically, snis_server sends
+<p>The basic gist of it is that snis_multiverse maintains a small database of bridge-states,
+keyed by a SHA-256 hash of the ship name (ship_key), with per-ship salted SCRAM-SHA-256
+verifiers stored inside each ship's .data file. Periodically, snis_server sends
 the state of each connected bridge to snis_multiverse. When a new bridge is created within
 snis_server, it may be a truly new ship, or it may be an existing ship.  If it is a truly new ship,
 snis_multiverse will not know of it, and when snis_server informs snis_multiverse of this
