@@ -381,6 +381,7 @@ _COMMONOBJS=mathutils.o snis_alloc.o snis_socket_io.o snis_marshal.o \
 		snis_opcode_def.o rts_unit_data.o commodities.o snis_tweak.o rootcheck.o \
 		corporations.o replacement_assets.o snis_asset_dir.o snis_bin_dir.o scipher.o \
 		planetary_properties.o open-simplex-noise.o snis_licenses.o net_utils.o \
+		snis_scram.o \
 		${NET_TRANSPORT_OBJ}
 COMMONOBJS=$(patsubst %,$(OD)/%,${_COMMONOBJS}) mikktspace/mikktspace.o
 
@@ -394,7 +395,7 @@ _SERVEROBJS=snis_server.o starbase-comms.o \
 SERVEROBJS=${COMMONOBJS} $(patsubst %,$(OD)/%,${_SERVEROBJS})
 
 _MULTIVERSEOBJS=snis_multiverse.o snis_marshal.o snis_socket_io.o mathutils.o mtwist.o stacktrace.o \
-		snis_hash.o quat.o string-utils.o key_value_parser.o snis_bridge_update_packet.o \
+		snis_hash.o snis_scram.o quat.o string-utils.o key_value_parser.o snis_bridge_update_packet.o \
 		pthread_util.o rootcheck.o starmap_adjacency.o replacement_assets.o snis_asset_dir.o \
 		snis_bin_dir.o snis_licenses.o net_utils.o commodities.o ${NET_TRANSPORT_OBJ}
 MULTIVERSEOBJS=$(patsubst %,$(OD)/%,${_MULTIVERSEOBJS})
@@ -480,7 +481,7 @@ TESTPROGS=bin/test-matrix bin/test-mathutils bin/test-space-partition \
 		bin/test_key_value_parser bin/test_stringutils \
 		bin/test_transport_contract bin/test_snis_ship_type \
 		bin/test_nonuniform_random_sampler bin/test_starbase_metadata \
-		bin/test_ssgl_addrs
+		bin/test_ssgl_addrs bin/test-scram
 FUZZPROGS=fuzz_obj_parser fuzz_snis_read_ship_types \
 		fuzz_solarsystem_asset_spec_read fuzz_read_thrust_attachments \
 		fuzz_process_manifest fuzz_read_joystick_config \
@@ -1098,6 +1099,11 @@ bin/test-space-partition:	space-part.c Makefile ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -DTEST_SPACE_PARTITION -o $@ space-part.c -lm
 
 $(OD)/snis_hash.o:	snis_hash.h
+
+$(OD)/snis_scram.o:	snis_scram.h
+
+bin/test-scram:	snis_scram.c snis_scram.h Makefile ${BIN}
+	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -DTEST_SNIS_SCRAM -o $@ snis_scram.c
 
 test_snis_crypt:	snis_hash.c snis_hash.h
 	$(CC) -DTEST_SNIS_CRYPT -o test_snis_crypt snis_hash.c ${CRYPTLIBS}
