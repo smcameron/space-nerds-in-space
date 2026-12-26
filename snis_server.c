@@ -28422,10 +28422,8 @@ static int lookup_bridge(unsigned char *shipname, unsigned char *password)
 
 	for (i = 0; i < nbridges; i++) {
 		if (strcmp((const char *) shipname, (const char *) bridgelist[i].shipname) == 0 &&
-			strcmp((const char *) password, (const char *) bridgelist[i].password) == 0) {
-			pthread_mutex_unlock(&universe_mutex);
+			strcmp((const char *) password, (const char *) bridgelist[i].password) == 0)
 			return i;
-		}
 	}
 	return -1;
 }
