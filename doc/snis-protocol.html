@@ -2249,7 +2249,17 @@ Error codes are:
 <li>2 - ADD_PLAYER_ERROR_SHIP_DOES_NOT_EXIST
 <li>3 - ADD_PLAYER_ERROR_TOO_MANY_BRIDGES
 <li>4 - ADD_PLAYER_ERROR_FAILED_VERIFICATION
+<li>5 - ADD_PLAYER_ERROR_WRONG_SOLARSYSTEM
 </ul>
+<p>Note: Login authentication on OPCODE_UPDATE_PLAYER (104) uses a SCRAM-SHA-256
+challenge-response handshake before normal opcodes begin: the client sends
+<code>struct add_player_packet</code> (shipname and random 24-byte client nonce,
+no password), the server replies with <code>struct auth_challenge_packet</code>
+(mode, error code, PBKDF2 iterations, 16-byte salt, 24-byte server nonce),
+the client replies with <code>struct auth_response_packet</code> (registration
+stored_key/server_key or login client_proof), and the server replies with
+<code>struct auth_result_packet</code> (status, error code, mutual server signature,
+and optional resident solarsystem name).
 <p align=center><table border=1, width=60%>
 <tr><td>Offset</td><td>Data Type</td><td>Value</td><td>Scale</td></tr>
 <tr><td>0</td><td>b</td><td>229</td></tr>

@@ -23,6 +23,7 @@
 #include <stdint.h>
 
 #include "snis_marshal.h"
+#include "snis_scram.h"
 
 #define OPCODE_UPDATE_SHIP		100
 #define OPCODE_UPDATE_STARBASE	101
@@ -615,16 +616,49 @@ struct request_thrust_packet {
 #define ROLE_ALL		((uint32_t) 0x0ffffffffff)
 
 
+#define SHIPNAME_LEN 20
+#define PASSWORD_LEN 20
+
 struct add_player_packet {
 	uint8_t opcode;
 	uint8_t new_ship;
 	uint8_t warpgate_number;
 	uint8_t requested_faction;
 	uint32_t role;
-#define SHIPNAME_LEN 20
 	unsigned char shipname[SHIPNAME_LEN];
-#define PASSWORD_LEN 20
-	unsigned char password[PASSWORD_LEN];
+	uint8_t client_nonce[SNIS_SCRAM_NONCE_LEN];
+};
+
+#define SNIS_AUTH_MODE_ERROR	0x00
+#define SNIS_AUTH_MODE_REGISTER	0x01
+#define SNIS_AUTH_MODE_LOGIN	0x02
+
+struct auth_challenge_packet {
+	uint8_t mode;
+	uint8_t error_code;
+	uint8_t reserved[2];
+	uint32_t iterations;	/* network byte order */
+	uint8_t salt[SNIS_SCRAM_SALT_LEN];
+	uint8_t server_nonce[SNIS_SCRAM_NONCE_LEN];
+};
+
+struct auth_response_packet {
+	uint8_t mode;
+	uint8_t reserved[3];
+	uint8_t data1[SNIS_SCRAM_HASH_LEN];
+	uint8_t data2[SNIS_SCRAM_HASH_LEN];
+};
+
+#define SNIS_AUTH_RESULT_OK			0x00
+#define SNIS_AUTH_RESULT_ERROR			0x01
+#define SNIS_AUTH_RESULT_WRONG_SOLARSYSTEM	0x02
+
+struct auth_result_packet {
+	uint8_t status;
+	uint8_t error_code;
+	uint8_t reserved[2];
+	uint8_t server_sig[SNIS_SCRAM_HASH_LEN];
+	char resident_solarsystem[20];
 };
 
 struct ack_player_packet {

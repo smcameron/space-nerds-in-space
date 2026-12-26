@@ -2495,54 +2495,37 @@ ship. The data is saved in the snis_db directory.
 process which it locates by querying ssgl_server, and write the starsystem name to
 snis_multiverse.
 
-<p>When a new snis_client connects to snis_server, it provides a shipname and password
-to snis_server (see add_new_player() in snis_server.c).
+<p>When a new snis_client connects to snis_server, it sends OPCODE_UPDATE_PLAYER with
+its shipname and a random client nonce (never the plaintext password) and completes a
+SCRAM-SHA-256 challenge-response handshake (see snis_scram.c and service_connection()
+in snis_server.c). Ships are identified by ship_key = SHA-256("snis-ship-v1:" || shipname),
+and per-ship salted SCRAM verifiers are stored inside each ship's .data file.
 
-<p>In move_objects() in snis_server(), for each player ship (each bridge, essentially),
-update_multiverse() is called periodically (every 10 seconds).
+<p>In standalone mode (no snis_multiverse), snis_server stores each bridge's SCRAM verifier
+in bridgelist[] and verifies joining crew members locally.
 
-<p>update_multiverse() does one of several things. If this bridge is not yet verified
-and verification has not yet been requested, update_multiverse requests verification of
-the bridge (sends SNISMV_OPCODE_VERIFY_CREATE or SNISMV_OPCODE_VERIFY_EXISTS to snis_multiverse(),
-depending on whether the player intended to create a new ship, or join an existing ship).
-Along with these opcodes a password hash is supplied.
+<p>When snis_multiverse is configured, snis_server relays each login synchronously through
+snis_multiverse using SNISMV_OPCODE_AUTH_BEGIN / SNISMV_OPCODE_AUTH_CHALLENGE and
+SNISMV_OPCODE_AUTH_FINISH / SNISMV_OPCODE_AUTH_RESULT. On a successful login for a ship
+not yet loaded locally, snis_server creates the bridge entry and sends
+SNISMV_OPCODE_REQUEST_BRIDGE_STATE keyed by ship_key. snis_multiverse responds either
+with SNISMV_OPCODE_UPDATE_BRIDGE (plus cargo and passengers) or with
+SNISMV_OPCODE_BRIDGE_STATE_EMPTY if the ship has not yet been checkpointed.
 
-<p>If verification has already been requested, but not yet received, update_multiverse()
-does nothing.
-
-<p>If the ship is already verified by snis_multiverse, then a large buffer containing the
-entire ship's state is constructed via build_bridge_update_packet() (see snis_bridge_update_packet.h
-and snis_bridge_update_packet.c), and sent to snis_multiverse using SNISMV_OPCODE_UPDATE_BRIDGE.
-
-<p>When snis_multiverse receives SNISMV_OPCODE_VERIFY_CREATE, (the player is requesting
-to create a new ship) it calls verify_existence() with 0 for the 2nd parameter,
-should_already_exist. It then looks up the password hash to see if it already exists.
-If it does, then snis_multiverse sends SNISMV_VERIFICATION_RESPONSE_FAIL to snis_server
-along with the password hash.  If the entry does not yet exist, snis_multiverse sends
-SNISMV_VERIFICATION_RESPONSE_PASS along with the password has to snis_server.
-
-<p>When snis_multiverse receives SNISMV_OPCODE_VERIFY_EXISTS, (the player is requesting
-to join an existing ship), it calls verify_existence with 1 for the 2nd parameter,
-should_already_exist. It then looks up the password hash to see if it already exists.
-If it does not exist, then snis_multiverse sends SNISMV_VERIFICATION_RESPONSE_FAIL
-along with the password hash to snis_server. If the ship does exist, then
-snis_multiverse sends SNISMV_VERIFICATION_RESPONSE_PASS along with the
-password hash to snis_server. It then also calls send_bridge_update_to_snis_server(),
-which calls build_bridge_update_packet() in snis_bridge_update_packet.c to build a
-large packet containing the entire bridge state and sends it to snis_server using opcode
-SNISMV_OPCODE_UPDATE_BRIDGE.
+<p>In move_objects() in snis_server.c, for each player ship whose multiverse state has
+been loaded, update_multiverse() is called periodically (every 10 seconds) and sends
+SNISMV_OPCODE_UPDATE_BRIDGE keyed by ship_key (constructed via build_bridge_update_packet()
+in snis_bridge_update_packet.c).
 
 <p>When snis_multiverse receives SNISMV_OPCODE_UPDATE_BRIDGE, it calls update_bridge()
-in snis_multiverse.c and it reads the bridge state and unpacks it into a struct snis_entity with
-unpack_bridge_update_packet() (see snis_bridge_update_packet.c) and update's the bridge's
-current starsystem (it may have gone through a warp gate to a different star system). This
-data will later be written out to a file via checkpoint_data() in the main thread.
+in snis_multiverse.c, unpacks the bridge state into struct snis_entity with
+unpack_bridge_update_packet(), marks the ship initialized, and updates its current
+starsystem. This data is later written out via checkpoint_data() in the main thread.
 
-<p>When snis_server receives SNISMV_OPCODE_UPDATE_BRIDGE, it calls process_update_bridge() in
-snis_server.c which saves the bridge's x, y, and z and reads in the packed bridge data and
-unpacks it into the struct snis_entity for that bridge, then restores the bridge's x, y, and
-z position. In this way the save state from snis_multiverse is transferred into the state
-within snis_server.
+<p>When snis_server receives SNISMV_OPCODE_UPDATE_BRIDGE, it calls process_update_bridge()
+in snis_server.c, saves the bridge's x, y, and z, unpacks the saved state into the
+struct snis_entity for that bridge, marks state_loaded_from_multiverse, and restores
+the bridge's x, y, and z position.
 
 <h2><a name="ssglserver">SSGL Server</a></h2>
 <h3><a name="ssgloverview">SSGL Overview</a></h3>

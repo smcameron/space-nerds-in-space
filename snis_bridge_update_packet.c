@@ -23,11 +23,10 @@
 #include <string.h>
 
 #include "snis_bridge_update_packet.h"
-
-#define PWDHASHLEN 34
+#include "snis_scram.h"
 
 struct packed_buffer *build_bridge_update_packet(struct snis_entity *o,
-			struct persistent_bridge_data *bd, unsigned char *pwdhash)
+			struct persistent_bridge_data *bd, const uint8_t *ship_key)
 {
 	struct packed_buffer *pb;
 	uint32_t fuel, oxygen;
@@ -40,7 +39,8 @@ struct packed_buffer *build_bridge_update_packet(struct snis_entity *o,
 					sizeof(struct persistent_bridge_data));
 	if (!pb)
 		return pb;
-	packed_buffer_append(pb, "br", SNISMV_OPCODE_UPDATE_BRIDGE, pwdhash, (uint16_t) PWDHASHLEN);
+	packed_buffer_append(pb, "br", SNISMV_OPCODE_UPDATE_BRIDGE, ship_key,
+				(uint16_t) SNIS_SCRAM_SHIP_KEY_LEN);
 
 	throttle = o->tsd.ship.throttle;
 	rpm = o->tsd.ship.rpm;
@@ -230,7 +230,7 @@ void unpack_bridge_update_packet(struct snis_entity *o, struct persistent_bridge
 
 
 /* build a cargo packet destined for snis_multiverse */
-struct packed_buffer *build_cargo_update_packet(struct snis_entity *o, unsigned char *pwdhash,
+struct packed_buffer *build_cargo_update_packet(struct snis_entity *o, const uint8_t *ship_key,
 					struct commodity c[])
 {
 	struct packed_buffer *pb;
@@ -267,18 +267,19 @@ struct packed_buffer *build_cargo_update_packet(struct snis_entity *o, unsigned 
 	/* Wrap this packed buffer in another buffer to make reading/unpacking on the other side easier */
 	struct packed_buffer *wrapper;
 
-	wrapper = packed_buffer_allocate(1 + PWDHASHLEN + 4 + pb->buffer_cursor);
+	wrapper = packed_buffer_allocate(1 + SNIS_SCRAM_SHIP_KEY_LEN + 4 + pb->buffer_cursor);
 	if (!wrapper) {
 		packed_buffer_free(pb);
 		return wrapper;
 	}
-	packed_buffer_append(wrapper, "br", SNISMV_OPCODE_UPDATE_BRIDGE_CARGO, pwdhash, (uint16_t) PWDHASHLEN);
+	packed_buffer_append(wrapper, "br", SNISMV_OPCODE_UPDATE_BRIDGE_CARGO, ship_key,
+				(uint16_t) SNIS_SCRAM_SHIP_KEY_LEN);
 	packed_buffer_append(wrapper, "wr", pb->buffer_cursor, pb->buffer, pb->buffer_cursor);
 	packed_buffer_free(pb);
 	return wrapper;
 }
 
-struct packed_buffer *build_passenger_update_packet(unsigned char *pwdhash,
+struct packed_buffer *build_passenger_update_packet(const uint8_t *ship_key,
 		struct flattened_passenger fp[], int passengers_aboard)
 {
 	struct packed_buffer *wrapper;
@@ -297,13 +298,13 @@ struct packed_buffer *build_passenger_update_packet(unsigned char *pwdhash,
 	};
 
 	/* wrap the packet for easier unpacking in multiverse */
-	wrapper = packed_buffer_allocate(1 + PWDHASHLEN + sizeof(uint32_t) + pb->buffer_cursor);
+	wrapper = packed_buffer_allocate(1 + SNIS_SCRAM_SHIP_KEY_LEN + sizeof(uint32_t) + pb->buffer_cursor);
 	if (!wrapper) {
 		packed_buffer_free(pb);
 		return wrapper;
 	}
 	packed_buffer_append(wrapper, "br", SNISMV_OPCODE_UPDATE_BRIDGE_PASSENGERS,
-					pwdhash, (uint16_t) PWDHASHLEN);
+					ship_key, (uint16_t) SNIS_SCRAM_SHIP_KEY_LEN);
 	packed_buffer_append(wrapper, "wr", pb->buffer_cursor, pb->buffer, pb->buffer_cursor);
 	packed_buffer_free(pb);
 	return wrapper;

@@ -31,7 +31,7 @@
 #include "snis_multiverse.h"
 #include "commodities.h"
 
-#define UPDATE_BRIDGE_PACKET_SIZE 416
+#define UPDATE_BRIDGE_PACKET_SIZE 414
 
 /* struct persistent_bridge_data contains per bridge data that snis_multiverse needs to
  * save/restore but which is not present in struct snis_entity.
@@ -43,10 +43,10 @@ struct persistent_bridge_data {
 };
 
 struct packed_buffer *build_bridge_update_packet(struct snis_entity *o,
-				struct persistent_bridge_data *bd, unsigned char *pwdhash);
-struct packed_buffer *build_cargo_update_packet(struct snis_entity *o, unsigned char *pwdhash,
+				struct persistent_bridge_data *bd, const uint8_t *ship_key);
+struct packed_buffer *build_cargo_update_packet(struct snis_entity *o, const uint8_t *ship_key,
 				struct commodity c[]);
-struct packed_buffer *build_passenger_update_packet(unsigned char *pwdhash,
+struct packed_buffer *build_passenger_update_packet(const uint8_t *ship_key,
 		struct flattened_passenger fp[], int passengers_aboard);
 
 void unpack_bridge_update_packet(struct snis_entity *o, struct persistent_bridge_data *bd, struct packed_buffer *pb);

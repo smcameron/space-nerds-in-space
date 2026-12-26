@@ -71,7 +71,7 @@ persisted in a simple database by snis_multiverse.
 #include "mathutils.h"
 #include "snis_packet.h"
 #include "snis.h"
-#include "snis_hash.h"
+#include "snis_scram.h"
 #include "quat.h"
 #include "string-utils.h"
 #include "key_value_parser.h"
@@ -123,7 +123,9 @@ static struct starsystem_info { /* one of these per connected snis_server */
 	pthread_t read_thread;		/* thread to read from snis_server */
 	pthread_t write_thread;		/* thread to write to snis_server */
 	struct packed_buffer_queue write_queue; /* queue of data to be sent to snis server */
-	pthread_mutex_t write_queue_mutex;	/* protects the queue */
+	pthread_mutex_t write_queue_mutex;	/* protects the queue and write_cond */
+	pthread_cond_t write_cond;		/* wakes write_thread promptly for auth replies */
+	int write_pending;			/* set when packets are queued */
 	char starsystem_name[SSGL_LOCATIONSIZE]; /* corresponds to "location" parameter of snis_server */
 	int bridge_count;		/* How many bridges are in this star system */
 	int shutdown_countdown;		/* When this reaches zero (and some other conditions), shut down snis_server */
@@ -146,7 +148,8 @@ struct bridge_passengers {
 };
 
 static struct bridge_info {
-	unsigned char pwdhash[PWDHASHLEN];	/* hash of password, shipname, salt */
+	uint8_t ship_key[SNIS_SCRAM_SHIP_KEY_LEN]; /* SHA-256("snis-ship-v1:" || shipname) */
+	struct snis_scram_verifier verifier;	/* per-ship SCRAM-SHA-256 credentials */
 	int32_t initialized;			/* Have we unpacked data from snis server for this bridge? */
 	struct snis_entity entity;		/* used to hold some of the bridge state */
 	char starsystem_name[SSGL_LOCATIONSIZE];/* Current location of this bridge */
@@ -457,25 +460,30 @@ static void sync_dir(char *path)
 static int write_bridge_info(FILE *f, struct bridge_info *b)
 {
 	void *base_address[] = { &b->entity, b };
+	char salt_hex[SNIS_SCRAM_SALT_LEN * 2 + 1];
+	char stored_hex[SNIS_SCRAM_HASH_LEN * 2 + 1];
+	char server_hex[SNIS_SCRAM_HASH_LEN * 2 + 1];
 
 	/* snis_entity_key_value_specification.h assumes there are 6 presets in
 	 * an array with elements 0-5. If that is not the case, we detect it here.
 	 */
 	BUILD_ASSERT(ENG_PRESET_NUMBER == 10);
 
+	snis_scram_format_hex(b->verifier.salt, SNIS_SCRAM_SALT_LEN,
+				salt_hex, sizeof(salt_hex));
+	snis_scram_format_hex(b->verifier.stored_key, SNIS_SCRAM_HASH_LEN,
+				stored_hex, sizeof(stored_hex));
+	snis_scram_format_hex(b->verifier.server_key, SNIS_SCRAM_HASH_LEN,
+				server_hex, sizeof(server_hex));
+
 	fprintf(f, "starsystem:%s\n", b->starsystem_name);
 	fprintf(f, "last-update-time:%jd\n", (intmax_t) b->last_update_time.tv_sec);
+	fprintf(f, "initialized:%d\n", b->initialized);
+	fprintf(f, "auth-iterations:%u\n", b->verifier.iterations);
+	fprintf(f, "auth-salt:%s\n", salt_hex);
+	fprintf(f, "auth-stored-key:%s\n", stored_hex);
+	fprintf(f, "auth-server-key:%s\n", server_hex);
 	return key_value_write_lines(f, snis_entity_kvs, base_address);
-}
-
-static void print_hash(char *s, unsigned char *pwdhash)
-{
-	int i;
-
-	fprintf(stderr, "snis_multiverse: %s", s);
-	for (i = 0; i < PWDHASHLEN; i++)
-		fprintf(stderr, "%02x", pwdhash[i]);
-	fprintf(stderr, "\n");
 }
 
 static int save_bridge_info(struct bridge_info *b)
@@ -483,7 +491,7 @@ static int save_bridge_info(struct bridge_info *b)
 	int rc;
 	char dirpath[PATH_MAX], path[PATH_MAX], path2[PATH_MAX];
 	char dir1[5], dir2[5];
-	unsigned char hexpwdhash[PWDHASHLEN * 2 + 1];
+	char hexkey[SNIS_SCRAM_SHIP_KEY_LEN * 2 + 1];
 	FILE *f;
 
 	if (debuglevel > 0)
@@ -491,9 +499,10 @@ static int save_bridge_info(struct bridge_info *b)
 	memset(dir1, 0, sizeof(dir1));
 	memset(dir2, 0, sizeof(dir2));
 
-	snis_format_hash(b->pwdhash, PWDHASHLEN, hexpwdhash, PWDHASHLEN * 2 + 1);
-	memcpy(&dir1[0], &hexpwdhash[PWDSALTLEN], 4);
-	memcpy(&dir2[0], &hexpwdhash[PWDSALTLEN + 4], 4);
+	snis_scram_format_hex(b->ship_key, SNIS_SCRAM_SHIP_KEY_LEN,
+				hexkey, sizeof(hexkey));
+	memcpy(&dir1[0], &hexkey[0], 4);
+	memcpy(&dir2[0], &hexkey[4], 4);
 
 	snprintf(path, sizeof(path), "%s/%s", database_root, dir1);
 	if (make_dir(path)) {
@@ -505,8 +514,8 @@ static int save_bridge_info(struct bridge_info *b)
 		fprintf(stderr, "snis_multiverse: mkdir failed: %s: %s\n", dirpath, strerror(errno));
 		return -1;
 	}
-	snprintf(path, sizeof(path), "%s/%s.update", dirpath, hexpwdhash);
-	snprintf(path2, sizeof(path2), "%s/%s.data", dirpath, hexpwdhash);
+	snprintf(path, sizeof(path), "%s/%s.update", dirpath, hexkey);
+	snprintf(path2, sizeof(path2), "%s/%s.data", dirpath, hexkey);
 	f = fopen(path, "w+");
 	if (!f) {
 		fprintf(stderr, "snis_multiverse: fopen %s failed: %s\n", path, strerror(errno));
@@ -532,47 +541,93 @@ static int save_bridge_info(struct bridge_info *b)
 	return 0;
 }
 
-static int restore_bridge_info(const char *filename, struct bridge_info *b, unsigned char *pwdhash)
+static char *consume_header_line(char **cursor)
+{
+	char *line = *cursor;
+	char *nl;
+
+	if (!line || *line == '\0')
+		return NULL;
+	nl = strchr(line, '\n');
+	if (!nl) {
+		*cursor = NULL;
+		return line;
+	}
+	*nl = '\0';
+	*cursor = nl + 1;
+	return line;
+}
+
+static int restore_bridge_info(const char *filename, struct bridge_info *b,
+				const uint8_t *ship_key)
 {
 	char *contents;
-	int rc;
+	char *cursor;
+	char *line;
+	int rc = -1;
 	void *base_address[] = { &b->entity, b };
 	char system[100];
-	char *nextline;
+	char hexbuf[SNIS_SCRAM_HASH_LEN * 2 + 1];
+	intmax_t last_save_time = 0;
+	int init_flag = 0;
+	uint32_t iterations = 0;
 
 	contents = slurp_file(filename, NULL);
 	if (!contents)
 		return -1;
-	memcpy(b->pwdhash, pwdhash, PWDHASHLEN);
-
-	/* Figure out this bridge's current starsystem, then read all the bridge data
-	 * We need to be careful not to overwrite the starsystem with old data.
-	 */
+	memcpy(b->ship_key, ship_key, SNIS_SCRAM_SHIP_KEY_LEN);
 	memset(b->starsystem_name, 0, sizeof(b->starsystem_name));
+
+	cursor = contents;
 	BUILD_ASSERT(sizeof(system) == 100);
-	rc = sscanf(contents, "starsystem:%99s", system);
-	if (rc == 1) {
-		snprintf(b->starsystem_name, sizeof(b->starsystem_name) - 1, "%s", system);
-		nextline = strchr(contents, '\n');
-		intmax_t last_save_time;
-		rc = sscanf(nextline + 1, "last-update-time:%jd", &last_save_time);
-		if (rc == 1) {
-			fprintf(stderr, "last update time retrieved.");
-			char *nxt = strchr(nextline, '\n');
-			nextline = nxt;
-		} else {
-			fprintf(stderr, "last update time NOT retrieved, ZEROED.");
-			last_save_time = 0;
-		}
-		b->last_save_time.tv_sec = last_save_time;
-		b->last_save_time.tv_usec = 0;
-		rc = key_value_parse_lines(snis_entity_kvs, nextline + 1, base_address);
-	} else {
-		snprintf(b->starsystem_name, sizeof(b->starsystem_name) - 1, "%s", "UNKNOWN");
-		rc = key_value_parse_lines(snis_entity_kvs, contents, base_address);
-		b->last_save_time.tv_sec = 0;
-		b->last_save_time.tv_usec = 0;
-	}
+
+	line = consume_header_line(&cursor);
+	if (!line || sscanf(line, "starsystem:%99s", system) != 1)
+		goto out;
+	strlcpy(b->starsystem_name, system, sizeof(b->starsystem_name));
+
+	line = consume_header_line(&cursor);
+	if (!line || sscanf(line, "last-update-time:%jd", &last_save_time) != 1)
+		goto out;
+	b->last_save_time.tv_sec = (time_t) last_save_time;
+	b->last_save_time.tv_usec = 0;
+
+	line = consume_header_line(&cursor);
+	if (!line || sscanf(line, "initialized:%d", &init_flag) != 1)
+		goto out;
+	b->initialized = init_flag ? 1 : 0;
+
+	line = consume_header_line(&cursor);
+	if (!line || sscanf(line, "auth-iterations:%u", &iterations) != 1)
+		goto out;
+	if (iterations < SNIS_SCRAM_MIN_ITERATIONS ||
+	    iterations > SNIS_SCRAM_MAX_ITERATIONS)
+		goto out;
+	b->verifier.iterations = iterations;
+
+	line = consume_header_line(&cursor);
+	if (!line || sscanf(line, "auth-salt:%32s", hexbuf) != 1)
+		goto out;
+	if (snis_scram_parse_hex(hexbuf, b->verifier.salt, SNIS_SCRAM_SALT_LEN) != 0)
+		goto out;
+
+	line = consume_header_line(&cursor);
+	if (!line || sscanf(line, "auth-stored-key:%64s", hexbuf) != 1)
+		goto out;
+	if (snis_scram_parse_hex(hexbuf, b->verifier.stored_key, SNIS_SCRAM_HASH_LEN) != 0)
+		goto out;
+
+	line = consume_header_line(&cursor);
+	if (!line || sscanf(line, "auth-server-key:%64s", hexbuf) != 1)
+		goto out;
+	if (snis_scram_parse_hex(hexbuf, b->verifier.server_key, SNIS_SCRAM_HASH_LEN) != 0)
+		goto out;
+
+	if (cursor)
+		rc = key_value_parse_lines(snis_entity_kvs, cursor, base_address);
+	else
+		rc = 0;
+out:
 	free(contents);
 	return rc;
 }
@@ -689,49 +744,44 @@ static int read_and_unpack_fixed_size_buffer(struct starsystem_info *ss,
 	return rc;
 }
 
-static int lookup_ship_by_hash(unsigned char *hash)
+static void queue_to_starsystem(struct starsystem_info *ss, struct packed_buffer *pb)
+{
+	packed_buffer_queue_add(&ss->write_queue, pb, &ss->write_queue_mutex);
+	pthread_mutex_lock(&ss->write_queue_mutex);
+	ss->write_pending = 1;
+	pthread_cond_signal(&ss->write_cond);
+	pthread_mutex_unlock(&ss->write_queue_mutex);
+}
+
+static int lookup_ship_by_key(const uint8_t *ship_key)
 {
 	int i;
-	unsigned char phash[PWDHASHLEN * 2 + 1];
-
-	snis_format_hash(hash, PWDHASHLEN, phash, PWDHASHLEN * 2 + 1);
-	if (debuglevel > 0)
-		fprintf(stderr, "snis_multiverse: looking up hash '%s'\n", phash);
 
 	for (i = 0; i < nbridges; i++) {
-		snis_format_hash(ship[i].pwdhash, PWDHASHLEN, phash, PWDHASHLEN * 2 + 1);
-		if (debuglevel > 0)
-			fprintf(stderr, "snis_multiverse: checking against '%s'\n", phash);
-		if (memcmp(ship[i].pwdhash, hash, PWDHASHLEN) == 0) {
-			if (debuglevel > 0)
-				fprintf(stderr, "snis_multiverse: match hash '%s'\n", phash);
+		if (memcmp(ship[i].ship_key, ship_key, SNIS_SCRAM_SHIP_KEY_LEN) == 0)
 			return i;
-		}
 	}
-	if (debuglevel > 0)
-		fprintf(stderr, "snis_multiverse: no match found\n");
 	return -1;
 }
 
 static int update_bridge(struct starsystem_info *ss)
 {
-	unsigned char pwdhash[PWDHASHLEN];
+	uint8_t ship_key[SNIS_SCRAM_SHIP_KEY_LEN];
 	int i, rc;
 	unsigned char buffer[430];
 	struct packed_buffer pb;
 	struct snis_entity *o;
 
-#define bytes_to_read (UPDATE_BRIDGE_PACKET_SIZE - PWDHASHLEN - 1)
+#define bytes_to_read (UPDATE_BRIDGE_PACKET_SIZE - SNIS_SCRAM_SHIP_KEY_LEN - 1)
 
 	if (debuglevel > 0)
 		fprintf(stderr, "snis_multiverse: update bridge 1, expecting %d bytes\n", bytes_to_read);
 	memset(buffer, 0, sizeof(buffer));
-	memset(pwdhash, 0, sizeof(pwdhash));
-	rc = read_and_unpack_fixed_size_buffer(ss, buffer, PWDHASHLEN, "r", pwdhash, (uint16_t) PWDHASHLEN);
+	memset(ship_key, 0, sizeof(ship_key));
+	rc = read_and_unpack_fixed_size_buffer(ss, buffer, SNIS_SCRAM_SHIP_KEY_LEN, "r",
+						ship_key, (uint16_t) SNIS_SCRAM_SHIP_KEY_LEN);
 	if (rc != 0)
 		return rc;
-	if (debuglevel > 0)
-		print_hash("update bridge 2: ", pwdhash);
 	BUILD_ASSERT(sizeof(buffer) > bytes_to_read);
 	memset(buffer, 0, sizeof(buffer));
 	rc = snis_readsocket(ss->socket, buffer, bytes_to_read);
@@ -740,11 +790,11 @@ static int update_bridge(struct starsystem_info *ss)
 	if (debuglevel > 0)
 		fprintf(stderr, "snis_multiverse: update bridge 3\n");
 	pthread_mutex_lock(&data_mutex);
-	i = lookup_ship_by_hash(pwdhash);
+	i = lookup_ship_by_key(ship_key);
 	if (i < 0) {
-		fprintf(stderr, "snis_multiverse: Unknown ship hash\n");
+		fprintf(stderr, "snis_multiverse: Unknown ship key\n");
 		pthread_mutex_unlock(&data_mutex);
-		return rc;
+		return 0;
 	}
 	if (debuglevel > 0)
 		fprintf(stderr, "snis_multiverse: update bridge 4\n");
@@ -764,7 +814,7 @@ static int update_bridge(struct starsystem_info *ss)
 	ship[i].last_update_time = tv;
 
 	/* Update the ship's starsystem */
-	snprintf(ship[i].starsystem_name, sizeof(ship[i].starsystem_name) - 1, "%s", ss->starsystem_name);
+	strlcpy(ship[i].starsystem_name, ss->starsystem_name, sizeof(ship[i].starsystem_name));
 
 	pthread_mutex_unlock(&data_mutex);
 	rc = 0;
@@ -775,39 +825,46 @@ static int update_bridge(struct starsystem_info *ss)
 
 static int update_bridge_cargo(struct starsystem_info *ss)
 {
-	unsigned char pwdhash[PWDHASHLEN];
+	uint8_t ship_key[SNIS_SCRAM_SHIP_KEY_LEN];
 	int i, rc;
 	unsigned char buffer[1024];
 	unsigned char *buf = NULL;
 	struct packed_buffer pb;
 	uint32_t nbytes;
 
-	memset(pwdhash, 0, sizeof(pwdhash));
-	rc = read_and_unpack_fixed_size_buffer(ss, buffer, PWDHASHLEN, "r", pwdhash, (uint16_t) PWDHASHLEN);
+	memset(ship_key, 0, sizeof(ship_key));
+	rc = read_and_unpack_fixed_size_buffer(ss, buffer, SNIS_SCRAM_SHIP_KEY_LEN, "r",
+						ship_key, (uint16_t) SNIS_SCRAM_SHIP_KEY_LEN);
 	if (rc != 0)
 		return rc;
-	pthread_mutex_lock(&data_mutex);
-	i = lookup_ship_by_hash(pwdhash);
-	if (i < 0) {
-		fprintf(stderr, "snis_multiverse: update_bridge_cargo: Unknown ship hash\n");
-		pthread_mutex_unlock(&data_mutex);
-		return rc;
-	}
 	rc = snis_readsocket(ss->socket, &nbytes, sizeof(nbytes));
-	if (rc != 0) {
-		pthread_mutex_unlock(&data_mutex);
+	if (rc != 0)
 		return rc;
-	}
 	nbytes = ntohl(nbytes);
 	if (nbytes > sizeof(buffer)) {
 		buf = malloc(nbytes);
+		if (!buf)
+			return -1;
 		memset(buf, 0, nbytes);
 	} else {
 		buf = buffer;
 	}
 	rc = snis_readsocket(ss->socket, buf, nbytes);
-	if (rc != 0)
-		goto errorout;
+	if (rc != 0) {
+		if (buf != buffer)
+			free(buf);
+		return rc;
+	}
+
+	pthread_mutex_lock(&data_mutex);
+	i = lookup_ship_by_key(ship_key);
+	if (i < 0) {
+		fprintf(stderr, "snis_multiverse: update_bridge_cargo: Unknown ship key\n");
+		pthread_mutex_unlock(&data_mutex);
+		if (buf != buffer)
+			free(buf);
+		return 0;
+	}
 
 	/* This is a wrapped buffer, unwrap it. */
 	pb.buffer = buf;
@@ -868,39 +925,46 @@ errorout:
 
 static int update_bridge_passengers(struct starsystem_info *ss)
 {
-	unsigned char pwdhash[PWDHASHLEN];
+	uint8_t ship_key[SNIS_SCRAM_SHIP_KEY_LEN];
 	int i, rc;
 	unsigned char buffer[sizeof(uint32_t) + PASSENGER_BERTHS * (2 + sizeof(struct flattened_passenger))];
 	unsigned char *buf = NULL;
 	struct packed_buffer pb;
 	uint32_t nbytes;
 
-	memset(pwdhash, 0, sizeof(pwdhash));
-	rc = read_and_unpack_fixed_size_buffer(ss, buffer, PWDHASHLEN, "r", pwdhash, (uint16_t) PWDHASHLEN);
+	memset(ship_key, 0, sizeof(ship_key));
+	rc = read_and_unpack_fixed_size_buffer(ss, buffer, SNIS_SCRAM_SHIP_KEY_LEN, "r",
+						ship_key, (uint16_t) SNIS_SCRAM_SHIP_KEY_LEN);
 	if (rc != 0)
 		return rc;
-	pthread_mutex_lock(&data_mutex);
-	i = lookup_ship_by_hash(pwdhash);
-	if (i < 0) {
-		fprintf(stderr, "snis_multiverse: update_bridge_passengers: Unknown ship hash\n");
-		pthread_mutex_unlock(&data_mutex);
-		return rc;
-	}
 	rc = snis_readsocket(ss->socket, &nbytes, sizeof(nbytes));
-	if (rc != 0) {
-		pthread_mutex_unlock(&data_mutex);
+	if (rc != 0)
 		return rc;
-	}
 	nbytes = ntohl(nbytes);
 	if (nbytes > sizeof(buffer)) {
 		buf = malloc(nbytes);
+		if (!buf)
+			return -1;
 		memset(buf, 0, nbytes);
 	} else {
 		buf = buffer;
 	}
 	rc = snis_readsocket(ss->socket, buf, nbytes);
-	if (rc != 0)
-		goto errorout;
+	if (rc != 0) {
+		if (buf != buffer)
+			free(buf);
+		return rc;
+	}
+
+	pthread_mutex_lock(&data_mutex);
+	i = lookup_ship_by_key(ship_key);
+	if (i < 0) {
+		fprintf(stderr, "snis_multiverse: update_bridge_passengers: Unknown ship key\n");
+		pthread_mutex_unlock(&data_mutex);
+		if (buf != buffer)
+			free(buf);
+		return 0;
+	}
 
 	/* This is a wrapped buffer, unwrap it. */
 	pb.buffer = buf;
@@ -943,23 +1007,6 @@ errorout:
 	return -1;
 }
 
-static int create_new_ship(unsigned char pwdhash[PWDHASHLEN])
-{
-	fprintf(stderr, "snis_multiverse: create_new_ship 1 (nbridges = %d, MAX=%d)\n", nbridges, MAX_BRIDGES);
-	if (nbridges >= MAX_BRIDGES)
-		return -1;
-	memset(&ship[nbridges], 0, sizeof(ship[nbridges]));
-	memcpy(ship[nbridges].pwdhash, pwdhash, PWDHASHLEN);
-	ship[nbridges].last_save_time.tv_sec = 0;
-	ship[nbridges].last_save_time.tv_usec = 0;
-	ship[nbridges].last_update_time.tv_sec = 0;
-	ship[nbridges].last_update_time.tv_usec = 0;
-	nbridges++;
-	fprintf(stderr, "snis_multiverse: added new bridge, nbridges = %d\n", nbridges);
-	return 0;
-}
-
-/* build a cargo packet destined for snis_server */
 static struct packed_buffer *build_outgoing_cargo_update_packet(struct bridge_info *b)
 {
 	struct packed_buffer *pb, *wrapper;
@@ -981,12 +1028,13 @@ static struct packed_buffer *build_outgoing_cargo_update_packet(struct bridge_in
 	}
 
 	/* wrap the buffer so it's easier to read/unpack on the other side */
-	wrapper = packed_buffer_allocate(1 + PWDHASHLEN + 4 + pb->buffer_cursor);
+	wrapper = packed_buffer_allocate(1 + SNIS_SCRAM_SHIP_KEY_LEN + 4 + pb->buffer_cursor);
 	if (!wrapper) {
 		packed_buffer_free(pb);
 		return wrapper;
 	}
-	packed_buffer_append(wrapper, "br", SNISMV_OPCODE_UPDATE_BRIDGE_CARGO, b->pwdhash, PWDHASHLEN);
+	packed_buffer_append(wrapper, "br", SNISMV_OPCODE_UPDATE_BRIDGE_CARGO,
+				b->ship_key, (uint16_t) SNIS_SCRAM_SHIP_KEY_LEN);
 	packed_buffer_append(wrapper, "wr", pb->buffer_cursor, pb->buffer, pb->buffer_cursor);
 	packed_buffer_free(pb);
 	return wrapper;
@@ -1010,19 +1058,20 @@ static struct packed_buffer *build_outgoing_passenger_update_packet(struct bridg
 	}
 
 	/* wrap the buffer so it's easier to read/unpack on the other side */
-	wrapper = packed_buffer_allocate(1 + PWDHASHLEN + 4 + pb->buffer_cursor);
+	wrapper = packed_buffer_allocate(1 + SNIS_SCRAM_SHIP_KEY_LEN + 4 + pb->buffer_cursor);
 	if (!wrapper) {
 		packed_buffer_free(pb);
 		return wrapper;
 	}
-	packed_buffer_append(wrapper, "br", SNISMV_OPCODE_UPDATE_BRIDGE_PASSENGERS, b->pwdhash, PWDHASHLEN);
+	packed_buffer_append(wrapper, "br", SNISMV_OPCODE_UPDATE_BRIDGE_PASSENGERS,
+				b->ship_key, (uint16_t) SNIS_SCRAM_SHIP_KEY_LEN);
 	packed_buffer_append(wrapper, "wr", pb->buffer_cursor, pb->buffer, pb->buffer_cursor);
 	packed_buffer_free(pb);
 	return wrapper;
 }
 
 static void send_bridge_update_to_snis_server(struct starsystem_info *ss,
-				struct persistent_bridge_data *bd, unsigned char *pwdhash)
+				struct persistent_bridge_data *bd, const uint8_t *ship_key)
 {
 	int i;
 	struct packed_buffer *pb;
@@ -1031,7 +1080,7 @@ static void send_bridge_update_to_snis_server(struct starsystem_info *ss,
 	struct packed_buffer *passenger_pb;
 
 	pthread_mutex_lock(&data_mutex);
-	i = lookup_ship_by_hash(pwdhash);
+	i = lookup_ship_by_key(ship_key);
 	if (i < 0) {
 		pthread_mutex_unlock(&data_mutex);
 		return;
@@ -1039,7 +1088,7 @@ static void send_bridge_update_to_snis_server(struct starsystem_info *ss,
 	o = &ship[i].entity;
 
 	/* Update the ship */
-	pb = build_bridge_update_packet(o, bd, pwdhash);
+	pb = build_bridge_update_packet(o, bd, ship_key);
 	if (packed_buffer_length(pb) != UPDATE_BRIDGE_PACKET_SIZE) {
 		fprintf(stderr, "snis_multiverse: bridge packet size is wrong (actual: %d, nominal: %d)\n",
 			packed_buffer_length(pb), UPDATE_BRIDGE_PACKET_SIZE);
@@ -1050,91 +1099,404 @@ static void send_bridge_update_to_snis_server(struct starsystem_info *ss,
 	pthread_mutex_unlock(&data_mutex);
 
 	if (pb)
-		packed_buffer_queue_add(&ss->write_queue, pb, &ss->write_queue_mutex);
+		queue_to_starsystem(ss, pb);
 	if (cargo_pb)
-		packed_buffer_queue_add(&ss->write_queue, cargo_pb, &ss->write_queue_mutex);
+		queue_to_starsystem(ss, cargo_pb);
 	if (passenger_pb)
-		packed_buffer_queue_add(&ss->write_queue, passenger_pb, &ss->write_queue_mutex);
+		queue_to_starsystem(ss, passenger_pb);
 }
 
-static int verify_existence(struct starsystem_info *ss, int should_already_exist, int verify_solarsystem)
-{
-	unsigned char pwdhash[PWDHASHLEN];
-	unsigned char buffer[200];
-	struct packed_buffer *pb;
-	int i, rc;
-	unsigned char pass;
-	unsigned char printable_hash[PWDHASHLEN * 2 + 1];
-	int send_update = 0;
-	struct persistent_bridge_data *bd = NULL;
+#define MAX_PENDING_MV_AUTH 128
+#define PENDING_MV_AUTH_TTL_SEC 60
 
-	fprintf(stderr, "snis_multiverse: verify_existence 1: should %salready exist\n",
-			should_already_exist ? "" : "not ");
-	rc = read_and_unpack_fixed_size_buffer(ss, buffer, PWDHASHLEN, "r", pwdhash, (uint16_t) PWDHASHLEN);
+struct pending_mv_auth {
+	int in_use;
+	struct starsystem_info *ss;
+	uint32_t req_id;
+	uint8_t mode;
+	uint8_t verify_solarsystem;
+	char shipname[SHIPNAME_LEN];
+	uint8_t ship_key[SNIS_SCRAM_SHIP_KEY_LEN];
+	uint8_t client_nonce[SNIS_SCRAM_NONCE_LEN];
+	uint8_t server_nonce[SNIS_SCRAM_NONCE_LEN];
+	uint8_t salt[SNIS_SCRAM_SALT_LEN];
+	uint32_t iterations;
+	time_t created_at;
+};
+
+static struct pending_mv_auth pending_mv_auth[MAX_PENDING_MV_AUTH];
+
+static void purge_expired_pending_mv_auth(time_t now)
+{
+	int i;
+
+	for (i = 0; i < MAX_PENDING_MV_AUTH; i++) {
+		if (pending_mv_auth[i].in_use &&
+		    now - pending_mv_auth[i].created_at > PENDING_MV_AUTH_TTL_SEC)
+			snis_scram_memzero(&pending_mv_auth[i], sizeof(pending_mv_auth[i]));
+	}
+}
+
+static void purge_starsystem_pending_mv_auth(struct starsystem_info *ss)
+{
+	int i;
+
+	pthread_mutex_lock(&data_mutex);
+	for (i = 0; i < MAX_PENDING_MV_AUTH; i++) {
+		if (pending_mv_auth[i].in_use && pending_mv_auth[i].ss == ss)
+			snis_scram_memzero(&pending_mv_auth[i], sizeof(pending_mv_auth[i]));
+	}
+	pthread_mutex_unlock(&data_mutex);
+}
+
+static void send_mv_auth_challenge(struct starsystem_info *ss, uint32_t req_id,
+					uint8_t mode, uint8_t error_code,
+					uint32_t iterations,
+					const uint8_t salt[SNIS_SCRAM_SALT_LEN],
+					const uint8_t server_nonce[SNIS_SCRAM_NONCE_LEN])
+{
+	struct packed_buffer *pb;
+	uint8_t zero_salt[SNIS_SCRAM_SALT_LEN];
+	uint8_t zero_nonce[SNIS_SCRAM_NONCE_LEN];
+
+	memset(zero_salt, 0, sizeof(zero_salt));
+	memset(zero_nonce, 0, sizeof(zero_nonce));
+
+	pb = packed_buffer_allocate(1 + 4 + 1 + 1 + 4 +
+					SNIS_SCRAM_SALT_LEN + SNIS_SCRAM_NONCE_LEN);
+	if (!pb)
+		return;
+	packed_buffer_append(pb, "bwbbwrr",
+				SNISMV_OPCODE_AUTH_CHALLENGE,
+				req_id, mode, error_code, iterations,
+				salt ? salt : zero_salt, (uint16_t) SNIS_SCRAM_SALT_LEN,
+				server_nonce ? server_nonce : zero_nonce,
+				(uint16_t) SNIS_SCRAM_NONCE_LEN);
+	queue_to_starsystem(ss, pb);
+}
+
+static void send_mv_auth_result(struct starsystem_info *ss, uint32_t req_id,
+				uint8_t status, uint8_t error_code,
+				const uint8_t server_sig[SNIS_SCRAM_HASH_LEN],
+				const char *resident_solarsystem)
+{
+	struct packed_buffer *pb;
+	uint8_t zero_sig[SNIS_SCRAM_HASH_LEN];
+	char solarsys[20];
+
+	memset(zero_sig, 0, sizeof(zero_sig));
+	memset(solarsys, 0, sizeof(solarsys));
+	if (resident_solarsystem)
+		strlcpy(solarsys, resident_solarsystem, sizeof(solarsys));
+
+	pb = packed_buffer_allocate(1 + 4 + 1 + 1 + SNIS_SCRAM_HASH_LEN + sizeof(solarsys));
+	if (!pb)
+		return;
+	packed_buffer_append(pb, "bwbb",
+				SNISMV_OPCODE_AUTH_RESULT,
+				req_id, status, error_code);
+	packed_buffer_append_raw(pb, (const char *) (server_sig ? server_sig : zero_sig),
+				SNIS_SCRAM_HASH_LEN);
+	packed_buffer_append_raw(pb, solarsys, sizeof(solarsys));
+	queue_to_starsystem(ss, pb);
+}
+
+static int handle_auth_begin(struct starsystem_info *ss)
+{
+	uint8_t buf[4 + 1 + 1 + SHIPNAME_LEN + SNIS_SCRAM_SHIP_KEY_LEN + SNIS_SCRAM_NONCE_LEN];
+	uint32_t req_id;
+	uint8_t new_ship, verify_solarsystem;
+	char shipname[SHIPNAME_LEN];
+	uint8_t ship_key[SNIS_SCRAM_SHIP_KEY_LEN];
+	uint8_t expected_key[SNIS_SCRAM_SHIP_KEY_LEN];
+	uint8_t client_nonce[SNIS_SCRAM_NONCE_LEN];
+	uint8_t server_nonce[SNIS_SCRAM_NONCE_LEN];
+	uint8_t salt[SNIS_SCRAM_SALT_LEN];
+	uint32_t iterations = 0;
+	uint8_t mode = SNISMV_AUTH_MODE_ERROR;
+	uint8_t error_code = ADD_PLAYER_ERROR_FAILED_VERIFICATION;
+	struct packed_buffer pb;
+	int rc, idx, slot, i;
+	time_t now;
+
+	rc = snis_readsocket(ss->socket, buf, sizeof(buf));
 	if (rc != 0)
 		return rc;
-	snis_format_hash(pwdhash, PWDHASHLEN, printable_hash, PWDHASHLEN * 2 + 1);
-	printable_hash[PWDHASHLEN * 2] = '\0';
+	packed_buffer_init(&pb, buf, sizeof(buf));
+	req_id = packed_buffer_extract_u32(&pb);
+	new_ship = packed_buffer_extract_u8(&pb);
+	verify_solarsystem = packed_buffer_extract_u8(&pb);
+	packed_buffer_extract_raw(&pb, shipname, sizeof(shipname));
+	packed_buffer_extract_raw(&pb, (char *) ship_key, sizeof(ship_key));
+	packed_buffer_extract_raw(&pb, (char *) client_nonce, sizeof(client_nonce));
+	shipname[SHIPNAME_LEN - 1] = '\0';
+
+	if (shipname[0] == '\0') {
+		send_mv_auth_challenge(ss, req_id, SNISMV_AUTH_MODE_ERROR,
+					ADD_PLAYER_ERROR_FAILED_VERIFICATION,
+					0, NULL, NULL);
+		return 0;
+	}
+	snis_scram_ship_key(shipname, expected_key);
+	if (memcmp(ship_key, expected_key, SNIS_SCRAM_SHIP_KEY_LEN) != 0) {
+		send_mv_auth_challenge(ss, req_id, SNISMV_AUTH_MODE_ERROR,
+					ADD_PLAYER_ERROR_FAILED_VERIFICATION,
+					0, NULL, NULL);
+		return 0;
+	}
+
+	now = time(NULL);
 	pthread_mutex_lock(&data_mutex);
-	fprintf(stderr, "snis_multiverse: lookup hash %s\n", printable_hash);
-	i = lookup_ship_by_hash(pwdhash);
-	fprintf(stderr, "snis_multiverse: verify existence pwdhash lookup returns %d\n", i);
-	if (i < 0) {
-		if (should_already_exist) { /* It doesn't exist, but it should */
-			fprintf(stderr, "snis_multiverse: hash %s does not exist, but should.\n", printable_hash);
-			pass = SNISMV_VERIFICATION_RESPONSE_FAIL;
-		} else { /* doesn't exist, but we asked to create it, so that is expected */
-			fprintf(stderr, "snis_multiverse: hash %s does not exist, as expected.\n", printable_hash);
-			pass = SNISMV_VERIFICATION_RESPONSE_PASS;
-			rc = create_new_ship(pwdhash);
-			if (rc) /* We failed to create it. */
-				pass = SNISMV_VERIFICATION_RESPONSE_TOO_MANY_BRIDGES;
-		}
-	} else {
-		if (should_already_exist) {
-			/* Check that:
-			 * 1. We are in the right solarsystem (snis_server)
-			 * 2. or, we don't care about being in the right solarsystem
-			 * 3. or if we do care, that it is less than two days since
-			 *    we logged in.
-			 * In other words, if it's been more than 2 days, let them
-			 * log into any snis_server, not just the last one they used.
-			 */
-			struct timeval now;
-			(void) gettimeofday(&now, NULL);
-			time_t diff = now.tv_sec - ship[i].last_save_time.tv_sec;
-			fprintf(stderr, "snis_multiverse: hash %s exists, as expected.\n", printable_hash);
-			if (strcmp(ship[i].starsystem_name, ss->starsystem_name) != 0 &&
-				(verify_solarsystem && diff < session_resume_limit)) {
-					pass = SNISMV_VERIFICATION_RESPONSE_WRONG_SOLARSYSTEM;
-			} else {
-				pass = SNISMV_VERIFICATION_RESPONSE_PASS;
-				bd = &ship[i].persistent_bridge_data;
-				send_update = 1;
-			}
-		} else {
-			fprintf(stderr, "snis_multiverse: hash %s exists, but should not.\n", printable_hash);
-			pass = SNISMV_VERIFICATION_RESPONSE_FAIL;
+	purge_expired_pending_mv_auth(now);
+
+	slot = -1;
+	for (i = 0; i < MAX_PENDING_MV_AUTH; i++) {
+		if (!pending_mv_auth[i].in_use) {
+			slot = i;
+			break;
 		}
 	}
-	print_hash("checking hash ", pwdhash);
-	fprintf(stderr, "snis_multiverse: verify existence pass=%d\n", pass);
+	if (slot < 0) {
+		pthread_mutex_unlock(&data_mutex);
+		send_mv_auth_challenge(ss, req_id, SNISMV_AUTH_MODE_ERROR,
+					ADD_PLAYER_ERROR_FAILED_VERIFICATION,
+					0, NULL, NULL);
+		return 0;
+	}
+
+	idx = lookup_ship_by_key(expected_key);
+	if (new_ship) {
+		if (idx >= 0) {
+			error_code = ADD_PLAYER_ERROR_SHIP_ALREADY_EXISTS;
+			goto out_err;
+		}
+		if (nbridges >= MAX_BRIDGES) {
+			error_code = ADD_PLAYER_ERROR_TOO_MANY_BRIDGES;
+			goto out_err;
+		}
+		if (snis_scram_random_bytes(salt, sizeof(salt)) != 0 ||
+		    snis_scram_random_bytes(server_nonce, sizeof(server_nonce)) != 0) {
+			error_code = ADD_PLAYER_ERROR_FAILED_VERIFICATION;
+			goto out_err;
+		}
+		mode = SNISMV_AUTH_MODE_REGISTER;
+		iterations = SNIS_SCRAM_DEFAULT_ITERATIONS;
+	} else {
+		if (idx < 0) {
+			error_code = ADD_PLAYER_ERROR_SHIP_DOES_NOT_EXIST;
+			goto out_err;
+		}
+		if (snis_scram_random_bytes(server_nonce, sizeof(server_nonce)) != 0) {
+			error_code = ADD_PLAYER_ERROR_FAILED_VERIFICATION;
+			goto out_err;
+		}
+		mode = SNISMV_AUTH_MODE_LOGIN;
+		iterations = ship[idx].verifier.iterations;
+		memcpy(salt, ship[idx].verifier.salt, SNIS_SCRAM_SALT_LEN);
+	}
+
+	pending_mv_auth[slot].in_use = 1;
+	pending_mv_auth[slot].ss = ss;
+	pending_mv_auth[slot].req_id = req_id;
+	pending_mv_auth[slot].mode = mode;
+	pending_mv_auth[slot].verify_solarsystem =
+		(verify_solarsystem == SNISMV_OPERAND_VERIFY_SOLARSYSTEM);
+	strlcpy(pending_mv_auth[slot].shipname, shipname, sizeof(pending_mv_auth[slot].shipname));
+	memcpy(pending_mv_auth[slot].ship_key, expected_key, SNIS_SCRAM_SHIP_KEY_LEN);
+	memcpy(pending_mv_auth[slot].client_nonce, client_nonce, SNIS_SCRAM_NONCE_LEN);
+	memcpy(pending_mv_auth[slot].server_nonce, server_nonce, SNIS_SCRAM_NONCE_LEN);
+	memcpy(pending_mv_auth[slot].salt, salt, SNIS_SCRAM_SALT_LEN);
+	pending_mv_auth[slot].iterations = iterations;
+	pending_mv_auth[slot].created_at = now;
 	pthread_mutex_unlock(&data_mutex);
-	pb = packed_buffer_allocate(PWDHASHLEN + 2 + 255);
-	if (pass == SNISMV_VERIFICATION_RESPONSE_WRONG_SOLARSYSTEM) {
-		packed_buffer_append(pb, "bbrhr", SNISMV_OPCODE_VERIFICATION_RESPONSE, pass,
-				pwdhash, PWDHASHLEN,
-				(uint16_t) strlen(ship[i].starsystem_name),
-				ship[i].starsystem_name,
-				(uint16_t) strlen(ship[i].starsystem_name));
-	} else {
-		packed_buffer_append(pb, "bbr", SNISMV_OPCODE_VERIFICATION_RESPONSE, pass, pwdhash, PWDHASHLEN);
+
+	send_mv_auth_challenge(ss, req_id, mode, 0, iterations, salt, server_nonce);
+	return 0;
+
+out_err:
+	pthread_mutex_unlock(&data_mutex);
+	send_mv_auth_challenge(ss, req_id, SNISMV_AUTH_MODE_ERROR,
+				error_code, 0, NULL, NULL);
+	return 0;
+}
+
+static int handle_auth_finish(struct starsystem_info *ss)
+{
+	uint8_t buf[4 + 1 + SNIS_SCRAM_HASH_LEN + SNIS_SCRAM_HASH_LEN];
+	uint32_t req_id;
+	uint8_t mode;
+	uint8_t data1[SNIS_SCRAM_HASH_LEN];
+	uint8_t data2[SNIS_SCRAM_HASH_LEN];
+	uint8_t server_sig[SNIS_SCRAM_HASH_LEN];
+	struct pending_mv_auth pending;
+	struct packed_buffer pb;
+	int rc, i, found = 0, idx;
+	time_t now;
+
+	rc = snis_readsocket(ss->socket, buf, sizeof(buf));
+	if (rc != 0)
+		return rc;
+	packed_buffer_init(&pb, buf, sizeof(buf));
+	req_id = packed_buffer_extract_u32(&pb);
+	mode = packed_buffer_extract_u8(&pb);
+	packed_buffer_extract_raw(&pb, (char *) data1, sizeof(data1));
+	packed_buffer_extract_raw(&pb, (char *) data2, sizeof(data2));
+
+	now = time(NULL);
+	pthread_mutex_lock(&data_mutex);
+	purge_expired_pending_mv_auth(now);
+	for (i = 0; i < MAX_PENDING_MV_AUTH; i++) {
+		if (pending_mv_auth[i].in_use &&
+		    pending_mv_auth[i].ss == ss &&
+		    pending_mv_auth[i].req_id == req_id) {
+			pending = pending_mv_auth[i];
+			snis_scram_memzero(&pending_mv_auth[i], sizeof(pending_mv_auth[i]));
+			found = 1;
+			break;
+		}
 	}
-	packed_buffer_queue_add(&ss->write_queue, pb, &ss->write_queue_mutex);
+	if (!found || pending.mode != mode) {
+		pthread_mutex_unlock(&data_mutex);
+		send_mv_auth_result(ss, req_id, SNISMV_AUTH_RESULT_ERROR,
+					ADD_PLAYER_ERROR_FAILED_VERIFICATION,
+					NULL, NULL);
+		return 0;
+	}
 
-	if (send_update)
-		send_bridge_update_to_snis_server(ss, bd, pwdhash);
+	if (mode == SNISMV_AUTH_MODE_REGISTER) {
+		if (lookup_ship_by_key(pending.ship_key) >= 0) {
+			pthread_mutex_unlock(&data_mutex);
+			send_mv_auth_result(ss, req_id, SNISMV_AUTH_RESULT_ERROR,
+						ADD_PLAYER_ERROR_SHIP_ALREADY_EXISTS,
+						NULL, NULL);
+			return 0;
+		}
+		if (nbridges >= MAX_BRIDGES) {
+			pthread_mutex_unlock(&data_mutex);
+			send_mv_auth_result(ss, req_id, SNISMV_AUTH_RESULT_ERROR,
+						ADD_PLAYER_ERROR_TOO_MANY_BRIDGES,
+						NULL, NULL);
+			return 0;
+		}
+		idx = nbridges;
+		memset(&ship[idx], 0, sizeof(ship[idx]));
+		memcpy(ship[idx].ship_key, pending.ship_key, SNIS_SCRAM_SHIP_KEY_LEN);
+		memcpy(ship[idx].verifier.salt, pending.salt, SNIS_SCRAM_SALT_LEN);
+		ship[idx].verifier.iterations = pending.iterations;
+		memcpy(ship[idx].verifier.stored_key, data1, SNIS_SCRAM_HASH_LEN);
+		memcpy(ship[idx].verifier.server_key, data2, SNIS_SCRAM_HASH_LEN);
+		ship[idx].initialized = 0;
+		strlcpy(ship[idx].starsystem_name, ss->starsystem_name,
+			sizeof(ship[idx].starsystem_name));
+		strlcpy(ship[idx].entity.sdata.name, pending.shipname,
+			sizeof(ship[idx].entity.sdata.name));
+		if (save_bridge_info(&ship[idx]) != 0) {
+			memset(&ship[idx], 0, sizeof(ship[idx]));
+			pthread_mutex_unlock(&data_mutex);
+			send_mv_auth_result(ss, req_id, SNISMV_AUTH_RESULT_ERROR,
+						ADD_PLAYER_ERROR_FAILED_VERIFICATION,
+						NULL, NULL);
+			return 0;
+		}
+		nbridges++;
+		snis_scram_server_signature(pending.shipname, &ship[idx].verifier,
+						pending.client_nonce, pending.server_nonce,
+						server_sig);
+		pthread_mutex_unlock(&data_mutex);
+		snis_scram_memzero(&pending, sizeof(pending));
+		send_mv_auth_result(ss, req_id, SNISMV_AUTH_RESULT_OK, 0,
+					server_sig, NULL);
+		return 0;
+	}
 
+	if (mode == SNISMV_AUTH_MODE_LOGIN) {
+		struct timeval tv;
+		time_t diff;
+		char resident[SSGL_LOCATIONSIZE];
+
+		idx = lookup_ship_by_key(pending.ship_key);
+		if (idx < 0) {
+			pthread_mutex_unlock(&data_mutex);
+			snis_scram_memzero(&pending, sizeof(pending));
+			send_mv_auth_result(ss, req_id, SNISMV_AUTH_RESULT_ERROR,
+						ADD_PLAYER_ERROR_SHIP_DOES_NOT_EXIST,
+						NULL, NULL);
+			return 0;
+		}
+		rc = snis_scram_verify_client_proof(pending.shipname,
+							&ship[idx].verifier,
+							pending.client_nonce,
+							pending.server_nonce,
+							data1, server_sig);
+		if (rc != 0) {
+			pthread_mutex_unlock(&data_mutex);
+			snis_scram_memzero(&pending, sizeof(pending));
+			send_mv_auth_result(ss, req_id, SNISMV_AUTH_RESULT_ERROR,
+						ADD_PLAYER_ERROR_FAILED_VERIFICATION,
+						NULL, NULL);
+			return 0;
+		}
+		(void) gettimeofday(&tv, NULL);
+		diff = tv.tv_sec - ship[idx].last_save_time.tv_sec;
+		if (strcmp(ship[idx].starsystem_name, ss->starsystem_name) != 0 &&
+		    pending.verify_solarsystem &&
+		    ship[idx].starsystem_name[0] != '\0' &&
+		    diff < session_resume_limit) {
+			strlcpy(resident, ship[idx].starsystem_name, sizeof(resident));
+			pthread_mutex_unlock(&data_mutex);
+			snis_scram_memzero(&pending, sizeof(pending));
+			send_mv_auth_result(ss, req_id,
+						SNISMV_AUTH_RESULT_WRONG_SOLARSYSTEM,
+						ADD_PLAYER_ERROR_WRONG_SOLARSYSTEM,
+						server_sig, resident);
+			return 0;
+		}
+		pthread_mutex_unlock(&data_mutex);
+		snis_scram_memzero(&pending, sizeof(pending));
+		send_mv_auth_result(ss, req_id, SNISMV_AUTH_RESULT_OK, 0,
+					server_sig, NULL);
+		return 0;
+	}
+
+	pthread_mutex_unlock(&data_mutex);
+	snis_scram_memzero(&pending, sizeof(pending));
+	send_mv_auth_result(ss, req_id, SNISMV_AUTH_RESULT_ERROR,
+				ADD_PLAYER_ERROR_FAILED_VERIFICATION,
+				NULL, NULL);
+	return 0;
+}
+
+static int handle_request_bridge_state(struct starsystem_info *ss)
+{
+	uint8_t ship_key[SNIS_SCRAM_SHIP_KEY_LEN];
+	int rc, idx;
+	int send_state = 0;
+	struct persistent_bridge_data bd;
+
+	rc = snis_readsocket(ss->socket, ship_key, sizeof(ship_key));
+	if (rc != 0)
+		return rc;
+
+	pthread_mutex_lock(&data_mutex);
+	idx = lookup_ship_by_key(ship_key);
+	if (idx >= 0 && ship[idx].initialized) {
+		bd = ship[idx].persistent_bridge_data;
+		send_state = 1;
+	}
+	pthread_mutex_unlock(&data_mutex);
+
+	if (send_state) {
+		send_bridge_update_to_snis_server(ss, &bd, ship_key);
+	} else {
+		struct packed_buffer *pb;
+
+		pb = packed_buffer_allocate(1 + SNIS_SCRAM_SHIP_KEY_LEN);
+		if (pb) {
+			packed_buffer_append(pb, "br", SNISMV_OPCODE_BRIDGE_STATE_EMPTY,
+						ship_key, (uint16_t) SNIS_SCRAM_SHIP_KEY_LEN);
+			queue_to_starsystem(ss, pb);
+		}
+	}
 	return 0;
 }
 
@@ -1157,7 +1519,6 @@ static void process_instructions_from_snis_server(struct starsystem_info *ss)
 {
 	uint8_t opcode;
 	int rc;
-	unsigned char verify_solarsystem;
 
 	rc = snis_readsocket(ss->socket, &opcode, 1);
 	if (rc < 0)
@@ -1185,19 +1546,18 @@ static void process_instructions_from_snis_server(struct starsystem_info *ss)
 		if (rc)
 			goto bad_client;
 		break;
-	case SNISMV_OPCODE_VERIFY_CREATE:
-		rc = snis_readsocket(ss->socket, &verify_solarsystem, 1);
-		if (rc < 0)
-			goto bad_client;
-		rc = verify_existence(ss, 0, verify_solarsystem == SNISMV_OPERAND_VERIFY_SOLARSYSTEM);
+	case SNISMV_OPCODE_AUTH_BEGIN:
+		rc = handle_auth_begin(ss);
 		if (rc)
 			goto bad_client;
 		break;
-	case SNISMV_OPCODE_VERIFY_EXISTS:
-		rc = snis_readsocket(ss->socket, &verify_solarsystem, 1);
-		if (rc < 0)
+	case SNISMV_OPCODE_AUTH_FINISH:
+		rc = handle_auth_finish(ss);
+		if (rc)
 			goto bad_client;
-		rc = verify_existence(ss, 1, verify_solarsystem == SNISMV_OPERAND_VERIFY_SOLARSYSTEM);
+		break;
+	case SNISMV_OPCODE_REQUEST_BRIDGE_STATE:
+		rc = handle_request_bridge_state(ss);
 		if (rc)
 			goto bad_client;
 		break;
@@ -1215,9 +1575,13 @@ static void process_instructions_from_snis_server(struct starsystem_info *ss)
 
 bad_client:
 	fprintf(stderr, "snis_multiverse: bad client, disconnecting socket %d\n", ss->socket);
+	purge_starsystem_pending_mv_auth(ss);
 	shutdown(ss->socket, SHUT_RDWR);
 	close(ss->socket);
 	ss->socket = -1;
+	pthread_mutex_lock(&ss->write_queue_mutex);
+	pthread_cond_broadcast(&ss->write_cond);
+	pthread_mutex_unlock(&ss->write_queue_mutex);
 }
 
 static void *starsystem_read_thread(void /* struct starsystem_info */ *system)
@@ -1282,13 +1646,25 @@ badclient:
 static void *starsystem_write_thread(void /* struct starsystem_info */ *system)
 {
 	struct starsystem_info *ss = (struct starsystem_info *) system;
+	struct timespec ts;
 
 	lock_get_starsystem(ss);
 	while (1) {
 		if (ss->socket < 0)
 			break;
 		write_queued_updates_to_snis_server(ss);
-		sleep(5);
+		if (ss->socket < 0)
+			break;
+		pthread_mutex_lock(&ss->write_queue_mutex);
+		clock_gettime(CLOCK_REALTIME, &ts);
+		ts.tv_sec += 5;
+		while (!ss->write_pending && ss->socket >= 0) {
+			if (pthread_cond_timedwait(&ss->write_cond,
+						   &ss->write_queue_mutex, &ts) == ETIMEDOUT)
+				break;
+		}
+		ss->write_pending = 0;
+		pthread_mutex_unlock(&ss->write_queue_mutex);
 	}
 	lock_put_starsystem(ss);
 	return NULL;
@@ -1358,6 +1734,8 @@ static void service_connection(int connection)
 	log_client_info(SNIS_INFO, connection, "snis_multiverse: snis_server connected\n");
 
 	pthread_mutex_init(&starsystem[i].write_queue_mutex, NULL);
+	pthread_cond_init(&starsystem[i].write_cond, NULL);
+	starsystem[i].write_pending = 0;
 	packed_buffer_queue_init(&starsystem[i].write_queue);
 
 	/* initialize refcount to 1 to keep starsystem[i] from getting reaped. */
@@ -1553,14 +1931,14 @@ static int start_listener_thread(void)
 static int restore_data_from_file(const char *path)
 {
 	int i;
-	char *hexpwdhash;
-	unsigned char pwdhash[PWDHASHLEN];
+	char *hexkey = NULL;
+	uint8_t ship_key[SNIS_SCRAM_SHIP_KEY_LEN];
 	char *tmppath = NULL;
 
 	if (nbridges >= MAX_BRIDGES)
 		goto error;
 
-	/* We expect path to be of the form 'something/something/something/hexpwdhash.data' */
+	/* We expect path to be of the form 'something/something/something/hexkey.data' */
 	i = strlen(path) - 1;
 	if (path[i] == '/') /* ends with slash... nope. */
 		goto error;
@@ -1570,28 +1948,20 @@ static int restore_data_from_file(const char *path)
 		if (tmppath[i] == '.')
 			tmppath[i] = '\0';  /* Cut off the ".data" at the end. */
 		if (tmppath[i] == '/') {
-			hexpwdhash = &tmppath[i + 1];
+			hexkey = &tmppath[i + 1];
 			break;
 		}
 	}
-	if (i < 0) {
+	if (i < 0 || !hexkey) {
 		fprintf(stderr, "bridge data filename '%s' doesn't look right.\n", path);
 		goto error;
 	}
-	if (strlen(hexpwdhash) != PWDHASHLEN * 2) {
-		fprintf(stderr, "hexpwdhash '%s' is not %d chars long.\n", hexpwdhash, PWDHASHLEN * 2);
+	if (snis_scram_parse_hex(hexkey, ship_key, SNIS_SCRAM_SHIP_KEY_LEN) != 0) {
+		fprintf(stderr, "bridge data filename '%s' is not a valid %d-char hex ship key.\n",
+			path, SNIS_SCRAM_SHIP_KEY_LEN * 2);
 		goto error;
 	}
-	for (i = 0; i < PWDHASHLEN * 2; i++) {
-		if (strchr("0123456789abcdef", hexpwdhash[i]) == NULL) {
-			fprintf(stderr, "bridge data filename '%s' is not composed of hex chars\n", path);
-			goto error;
-		}
-	}
-	/* Filename seems good, convert to pwdhash */
-	memset(pwdhash, 0, sizeof(pwdhash));
-	snis_scan_hash(hexpwdhash, PWDHASHLEN * 2, pwdhash, PWDHASHLEN);
-	if (restore_bridge_info(path, &ship[nbridges], pwdhash)) {
+	if (restore_bridge_info(path, &ship[nbridges], ship_key)) {
 		fprintf(stderr, "Failed to read bridge info from %s\n", path);
 		goto error;
 	}

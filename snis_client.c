@@ -96,6 +96,7 @@
 #include "ssgl/ssgl.h"
 #include "ssgl/ssgl_addrs.h"
 #include "snis_marshal.h"
+#include "snis_scram.h"
 #include "snis_packet.h"
 #include "snis_opcode_def.h"
 #include "wwviaudio.h"
@@ -490,8 +491,8 @@ static pthread_t gameserver_connect_thread;
 static pthread_t read_from_gameserver_thread;
 static pthread_t write_to_gameserver_thread;
 static struct packed_buffer_queue to_server_queue;
-static pthread_mutex_t to_server_queue_mutex;
-static pthread_mutex_t to_server_queue_event_mutex;
+static pthread_mutex_t to_server_queue_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t to_server_queue_event_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t server_write_cond = PTHREAD_COND_INITIALIZER;
 static int have_packets_for_server = 0;
 
@@ -10010,6 +10011,36 @@ static int process_client_id_packet(void)
 	return 0;
 }
 
+static void set_login_failed_msg(uint8_t err, const char *resident_solarsystem)
+{
+	char upper_sys[SSGL_LOCATIONSIZE + 1];
+
+	switch (err) {
+	case ADD_PLAYER_ERROR_SHIP_DOES_NOT_EXIST:
+		snprintf(login_failed_msg, sizeof(login_failed_msg), "NO SHIP BY THAT NAME EXISTS");
+		break;
+	case ADD_PLAYER_ERROR_SHIP_ALREADY_EXISTS:
+		snprintf(login_failed_msg, sizeof(login_failed_msg), "A SHIP WITH THAT NAME ALREADY_EXISTS");
+		break;
+	case ADD_PLAYER_ERROR_FAILED_VERIFICATION:
+		snprintf(login_failed_msg, sizeof(login_failed_msg), "FAILED BRIDGE VERIFICATION");
+		break;
+	case ADD_PLAYER_ERROR_TOO_MANY_BRIDGES:
+		snprintf(login_failed_msg, sizeof(login_failed_msg), "TOO_MANY_BRIDGES");
+		break;
+	case ADD_PLAYER_ERROR_WRONG_SOLARSYSTEM:
+		strlcpy(upper_sys, resident_solarsystem ? resident_solarsystem : "", sizeof(upper_sys));
+		uppercase(upper_sys);
+		snprintf(login_failed_msg, sizeof(login_failed_msg),
+				"WRONG STAR SYSTEM, YOUR SHIP IS IN THE %s SYSTEM", upper_sys);
+		break;
+	default:
+		snprintf(login_failed_msg, sizeof(login_failed_msg), "UNKNOWN ERROR");
+		break;
+	}
+	login_failed_timer = frame_rate_hz * 60;
+}
+
 static int process_add_player_error(int sock, uint8_t *error)
 {
 	unsigned char buffer[10];
@@ -10034,29 +10065,7 @@ static int process_add_player_error(int sock, uint8_t *error)
 		return rc;
 	resident_solarsystem[len] = '\0';
 
-	switch (err) {
-	case ADD_PLAYER_ERROR_SHIP_DOES_NOT_EXIST:
-		snprintf(login_failed_msg, sizeof(login_failed_msg), "NO SHIP BY THAT NAME EXISTS");
-		break;
-	case ADD_PLAYER_ERROR_SHIP_ALREADY_EXISTS:
-		snprintf(login_failed_msg, sizeof(login_failed_msg), "A SHIP WITH THAT NAME ALREADY_EXISTS");
-		break;
-	case ADD_PLAYER_ERROR_FAILED_VERIFICATION:
-		snprintf(login_failed_msg, sizeof(login_failed_msg), "FAILED BRIDGE VERIFICATION");
-		break;
-	case ADD_PLAYER_ERROR_TOO_MANY_BRIDGES:
-		snprintf(login_failed_msg, sizeof(login_failed_msg), "TOO_MANY_BRIDGES");
-		break;
-	case ADD_PLAYER_ERROR_WRONG_SOLARSYSTEM:
-		uppercase(resident_solarsystem);
-		snprintf(login_failed_msg, sizeof(login_failed_msg),
-				"WRONG STAR SYSTEM, YOUR SHIP IS IN THE %s SYSTEM", resident_solarsystem);
-		break;
-	default:
-		snprintf(login_failed_msg, sizeof(login_failed_msg), "UNKNOWN ERROR");
-		break;
-	}
-	login_failed_timer = frame_rate_hz * 60;
+	set_login_failed_msg(err, resident_solarsystem);
 	*error = err;
 	return 0;
 }
@@ -10790,6 +10799,11 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 	char portstr[50];
 	char hoststr[256];
 	struct add_player_packet app;
+	struct auth_challenge_packet chal;
+	struct auth_response_packet resp;
+	struct auth_result_packet res;
+	uint8_t expected_server_sig[SNIS_SCRAM_HASH_LEN];
+	uint32_t iterations;
 
 	fprintf(stderr, "snis_client: connect to gameserver thread\n");
 	strlcpy(connecting_to_server_msg, "CONNECTING TO SERVER...", sizeof(connecting_to_server_msg));
@@ -10884,14 +10898,10 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 		goto error;
 	}
 
-	displaymode = DISPLAYMODE_CONNECTED;
-	done_with_lobby = 1;
-	displaymode = role_to_displaymode(role);
+	strlcpy(connecting_to_server_msg, "AUTHENTICATING...", sizeof(connecting_to_server_msg));
 
-	/* Should probably submit this through the packed buffer queue...
-	 * but, this works.
-	 */
 	memset(&app, 0, sizeof(app));
+	memset(expected_server_sig, 0, sizeof(expected_server_sig));
 	app.opcode = OPCODE_UPDATE_PLAYER;
 	app.new_ship = net_setup_ui.create_ship_v;
 	app.warpgate_number = (uint8_t) switch_warp_gate_number;
@@ -10899,7 +10909,14 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 	switch_warp_gate_number = -1;
 	app.role = htonl(role);
 	strlcpy((char *) app.shipname, shipname, sizeof(app.shipname));
-	strlcpy((char *) app.password, password, sizeof(app.password));
+
+	if (snis_scram_random_bytes(app.client_nonce, sizeof(app.client_nonce)) != 0) {
+		snprintf(login_failed_msg, sizeof(login_failed_msg), "FAILED TO GENERATE NONCE");
+		login_failed_timer = frame_rate_hz * 60;
+		snis_net_close(gameserver_sock);
+		gameserver_sock = -1;
+		goto error;
+	}
 
 	printf("Notifying server, opcode update player\n");
 	if (snis_writesocket(gameserver_sock, &app, sizeof(app)) < 0) {
@@ -10910,7 +10927,134 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 		gameserver_sock = -1;
 		goto error;
 	}
-	printf("Wrote update player opcode\n");
+
+	if (snis_readsocket(gameserver_sock, &chal, sizeof(chal)) != 0) {
+		snprintf(login_failed_msg, sizeof(login_failed_msg), "AUTH CHALLENGE READ FAILED");
+		login_failed_timer = frame_rate_hz * 60;
+		snis_net_close(gameserver_sock);
+		gameserver_sock = -1;
+		goto error;
+	}
+
+	if (chal.mode == SNIS_AUTH_MODE_ERROR) {
+		set_login_failed_msg(chal.error_code, "");
+		snis_net_close(gameserver_sock);
+		gameserver_sock = -1;
+		goto error;
+	}
+
+	iterations = ntohl(chal.iterations);
+	memset(&resp, 0, sizeof(resp));
+	resp.mode = chal.mode;
+
+	if (chal.mode == SNIS_AUTH_MODE_REGISTER) {
+		struct snis_scram_verifier verifier;
+
+		rc = snis_scram_derive_verifier(password, chal.salt, iterations, &verifier);
+		if (rc != 0) {
+			snis_scram_memzero(&verifier, sizeof(verifier));
+			set_login_failed_msg(ADD_PLAYER_ERROR_FAILED_VERIFICATION, "");
+			snis_net_close(gameserver_sock);
+			gameserver_sock = -1;
+			goto error;
+		}
+		memcpy(resp.data1, verifier.stored_key, SNIS_SCRAM_HASH_LEN);
+		memcpy(resp.data2, verifier.server_key, SNIS_SCRAM_HASH_LEN);
+		snis_scram_server_signature((const char *) app.shipname, &verifier,
+						app.client_nonce, chal.server_nonce,
+						expected_server_sig);
+		snis_scram_memzero(&verifier, sizeof(verifier));
+	} else if (chal.mode == SNIS_AUTH_MODE_LOGIN) {
+		rc = snis_scram_client_proof((const char *) app.shipname, password,
+						app.client_nonce, chal.server_nonce,
+						chal.salt, iterations,
+						resp.data1, expected_server_sig);
+		if (rc != 0) {
+			set_login_failed_msg(ADD_PLAYER_ERROR_FAILED_VERIFICATION, "");
+			snis_net_close(gameserver_sock);
+			gameserver_sock = -1;
+			goto error;
+		}
+	} else {
+		set_login_failed_msg(ADD_PLAYER_ERROR_FAILED_VERIFICATION, "");
+		snis_net_close(gameserver_sock);
+		gameserver_sock = -1;
+		goto error;
+	}
+
+	rc = snis_writesocket(gameserver_sock, &resp, sizeof(resp));
+	snis_scram_memzero(&resp, sizeof(resp));
+	if (rc < 0) {
+		snprintf(login_failed_msg, sizeof(login_failed_msg), "AUTH RESPONSE WRITE FAILED");
+		login_failed_timer = frame_rate_hz * 60;
+		snis_net_close(gameserver_sock);
+		gameserver_sock = -1;
+		goto error;
+	}
+
+	if (snis_readsocket(gameserver_sock, &res, sizeof(res)) != 0) {
+		snprintf(login_failed_msg, sizeof(login_failed_msg), "AUTH RESULT READ FAILED");
+		login_failed_timer = frame_rate_hz * 60;
+		snis_net_close(gameserver_sock);
+		gameserver_sock = -1;
+		goto error;
+	}
+
+	if (res.status == SNIS_AUTH_RESULT_WRONG_SOLARSYSTEM) {
+		if (!snis_scram_consttime_eq(res.server_sig, expected_server_sig,
+						SNIS_SCRAM_HASH_LEN)) {
+			snprintf(login_failed_msg, sizeof(login_failed_msg),
+					"SERVER AUTHENTICATION FAILED");
+			login_failed_timer = frame_rate_hz * 60;
+			snis_net_close(gameserver_sock);
+			gameserver_sock = -1;
+			goto error;
+		}
+		res.resident_solarsystem[sizeof(res.resident_solarsystem) - 1] = '\0';
+		if (avoid_lobby) {
+			set_login_failed_msg(ADD_PLAYER_ERROR_WRONG_SOLARSYSTEM,
+						res.resident_solarsystem);
+			snis_net_close(gameserver_sock);
+			gameserver_sock = -1;
+			goto error;
+		}
+		strlcpy(switch_server_location_string, res.resident_solarsystem,
+			sizeof(switch_server_location_string));
+		uppercase(switch_server_location_string);
+		switch_warp_gate_number = 255;
+		switch_with_redirection = 1;
+		pthread_mutex_lock(&to_server_queue_event_mutex);
+		switched_server2 = 1;
+		pthread_mutex_unlock(&to_server_queue_event_mutex);
+		snis_net_close(gameserver_sock);
+		gameserver_sock = -1;
+		lobby_selected_server = -1;
+		displaymode = DISPLAYMODE_LOBBYSCREEN;
+		snis_scram_memzero(expected_server_sig, sizeof(expected_server_sig));
+		return NULL;
+	}
+
+	if (res.status != SNIS_AUTH_RESULT_OK) {
+		set_login_failed_msg(res.error_code, "");
+		snis_net_close(gameserver_sock);
+		gameserver_sock = -1;
+		goto error;
+	}
+
+	if (!snis_scram_consttime_eq(res.server_sig, expected_server_sig,
+					SNIS_SCRAM_HASH_LEN)) {
+		snprintf(login_failed_msg, sizeof(login_failed_msg),
+				"SERVER AUTHENTICATION FAILED");
+		login_failed_timer = frame_rate_hz * 60;
+		snis_net_close(gameserver_sock);
+		gameserver_sock = -1;
+		goto error;
+	}
+	snis_scram_memzero(expected_server_sig, sizeof(expected_server_sig));
+
+	done_with_lobby = 1;
+	displaymode = role_to_displaymode(role);
+	printf("Authenticated with server\n");
 
 	printf("starting gameserver reader thread\n");
 	rc = create_thread(&read_from_gameserver_thread, gameserver_reader, NULL, "snisc-reader", 1);
@@ -10923,8 +11067,6 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 	}
 	printf("started gameserver reader thread\n");
 
-	pthread_mutex_init(&to_server_queue_mutex, NULL);
-	pthread_mutex_init(&to_server_queue_event_mutex, NULL);
 	packed_buffer_queue_init(&to_server_queue);
 
 	printf("starting gameserver writer thread\n");
@@ -10944,6 +11086,7 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 	return NULL;
 
 error:
+	snis_scram_memzero(expected_server_sig, sizeof(expected_server_sig));
 	we_lost_snis_server();
 
 	return NULL;
