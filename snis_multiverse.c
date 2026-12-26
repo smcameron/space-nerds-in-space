@@ -72,6 +72,7 @@ persisted in a simple database by snis_multiverse.
 #include "snis_packet.h"
 #include "snis.h"
 #include "snis_scram.h"
+#include "net_utils.h"
 #include "quat.h"
 #include "string-utils.h"
 #include "key_value_parser.h"
@@ -1897,6 +1898,13 @@ static void *listener_thread_fn(__attribute__((unused)) void *unused)
 			/* handle failed connection... */
 			snis_log(SNIS_WARN, "snis_multiverse: accept() failed: %s\n", strerror(errno));
 			ssgl_sleep(1);
+			continue;
+		}
+		if (!allow_remote_networks &&
+		    !is_local_network((struct sockaddr *) &remote_addr, connection)) {
+			fprintf(stderr, "snis_multiverse: Connection from non-local network IP dropped.\n");
+			shutdown(connection, SHUT_RDWR);
+			close(connection);
 			continue;
 		}
 		service_connection(connection);

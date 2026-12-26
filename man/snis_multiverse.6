@@ -24,13 +24,13 @@ of the location of the server, or some other descriptive information.
 Prints out acknowledgments and license information and exits.
 .TP
 \fB--allow-remote-networks\fR
-By default, snis_server instances started by snis_multiverse will not
-allow clients to connect from remote networks, but only from the local
+By default, snis_multiverse and snis_server instances started by it will not
+allow connections from remote networks, but only from the local
 network as determined by the netmask. With this option, snis_multiverse
-will invoke snis_server instances with the same --allow-remote-networks
-option so that such instances will allow clients to connect from
-remote networks.  See also: the environment variable SNIS_ALLOW_REMOTE_NETWORKS
-below.
+will accept connections from remote networks and will invoke snis_server
+instances with the same --allow-remote-networks option so that such
+instances will also allow clients to connect from remote networks.
+See also: the environment variable SNIS_ALLOW_REMOTE_NETWORKS below.
 .TP
 \fB\--autowrangle, -a\fR
 Automatically start snis_server processes within one warp-gate hop

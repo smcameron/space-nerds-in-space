@@ -103,6 +103,7 @@
 #include "snis_server_tracker.h"
 #include "snis_multiverse.h"
 #include "snis_scram.h"
+#include "net_utils.h"
 #include "snis_bridge_update_packet.h"
 #include "solarsystem_config.h"
 #include "key_value_parser.h"
@@ -29936,54 +29937,6 @@ static void *service_connection_thread(void *arg)
 }
 
 static pthread_t listener_thread;
-
-static int is_local_network(const struct sockaddr *remote_sa, int local_socket)
-{
-	struct sockaddr_storage local_ss;
-	struct ssgl_ipaddr remote_addr, local_addr;
-	struct ssgl_iface ifaces[64];
-	socklen_t namelen;
-	uint16_t remote_port = 0, local_port = 0;
-	char buf[INET6_ADDRSTRLEN + 16];
-	int n, i;
-
-	if (ssgl_ipaddr_from_sockaddr(remote_sa, &remote_addr, &remote_port, NULL) != 0) {
-		fprintf(stderr, "remote socket: (unknown address family)\n");
-		return 0;
-	}
-	if (ssgl_ipaddr_to_hostport(&remote_addr, remote_port, buf, sizeof(buf)) != 0)
-		strlcpy(buf, "(unknown)", sizeof(buf));
-	fprintf(stderr, "remote socket: %s\n", buf);
-
-	namelen = sizeof(local_ss);
-	memset(&local_ss, 0, sizeof(local_ss));
-	if (getsockname(local_socket, (struct sockaddr *) &local_ss, &namelen) == 0 &&
-		ssgl_ipaddr_from_sockaddr((struct sockaddr *) &local_ss,
-					&local_addr, &local_port, NULL) == 0 &&
-		ssgl_ipaddr_to_hostport(&local_addr, local_port, buf, sizeof(buf)) == 0) {
-		fprintf(stderr, "local socket: %s\n", buf);
-	}
-
-	if (ssgl_ipaddr_is_loopback(&remote_addr)) {
-		fprintf(stderr, "Same network (loopback).\n");
-		return 1;
-	}
-
-	n = ssgl_get_local_ifaces(ifaces, 64, 1);
-	if (n < 0) {
-		fprintf(stderr, "Cannot get local hosts interface addresses\n");
-		return 0;
-	}
-	for (i = 0; i < n; i++) {
-		if (ssgl_ipaddr_same_subnet(&remote_addr, &ifaces[i].addr,
-					&ifaces[i].netmask)) {
-			fprintf(stderr, "Same network.\n");
-			return 1;
-		}
-	}
-	fprintf(stderr, "Different network.\n");
-	return 0;
-}
 
 static int bind_listener_port(uint16_t port)
 {

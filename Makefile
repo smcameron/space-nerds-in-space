@@ -771,7 +771,7 @@ $(OD)/glad-gl.o:	extern/glad/src/gl.c
 $(OD)/thrust_attachment.o:	thrust_attachment.h
 $(OD)/docking_port.o:	docking_port.h
 $(OD)/snis_licenses.o:	snis_licenses.h
-$(OD)/net_utils.o:	net_utils.h
+$(OD)/net_utils.o:	net_utils.h ssgl/ssgl_addrs.h string-utils.h
 $(OD)/ui_colors.o:	ui_colors.h snis_graph.h
 $(OD)/snis_keyboard.o:	snis_keyboard.h ${OD}/string-utils.o xdg_base_dir_spec.h
 $(OD)/snis_preferences.o:	snis_preferences.h string-utils.h snis_packet.h
