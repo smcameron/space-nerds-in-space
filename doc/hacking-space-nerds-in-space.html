@@ -1577,15 +1577,9 @@ static struct bridge_data {
 					/* See process_role_onscreen() */
 	struct ssgl_game_server warp_gate_ticket; /* ssgl server entry of the snis_server to which player has */
 					/* bought a warp gate ticket. */
-	unsigned char pwdhash[PWDHASHLEN]; /* hash of ship name+password+salt, used to identify ships */
-					/* to/from multiverse server */
-	int verified; /* whether this bridge has verified with multiverse server */
-#define BRIDGE_UNVERIFIED 0
-#define BRIDGE_VERIFIED 1
-#define BRIDGE_FAILED_VERIFICATION 2
-#define BRIDGE_REFUSED 3
-	int requested_verification; /* Whether we've requested verification from multiverse server yet */
-	int requested_creation; /* whether user has requested creating new ship */
+	uint8_t ship_key[SNIS_SCRAM_SHIP_KEY_LEN]; /* SHA-256("snis-ship-v1:" || shipname) */
+	struct snis_scram_verifier verifier;	/* SCRAM-SHA-256 verifier (standalone mode) */
+	int state_loaded_from_multiverse;	/* 1 once ready to push updates to multiverse */
 	int nclients;			/* Number of connected clients that are part of this bridge */
 	struct player_waypoint waypoint[MAXWAYPOINTS]; /* list of science waypoints created for this bridge */
 	int selected_waypoint;		/* Currently selected waypoint (or -1 if none) for this bridge */
@@ -2412,7 +2406,8 @@ static int nstarsystems = 0;
 <h4>struct bridge_info</h4>
 <pre>
 static struct bridge_info {
-	unsigned char pwdhash[PWDHASHLEN];	/* hash of password, shipname, salt */
+	uint8_t ship_key[SNIS_SCRAM_SHIP_KEY_LEN]; /* SHA-256("snis-ship-v1:" || shipname) */
+	struct snis_scram_verifier verifier;	/* per-ship SCRAM-SHA-256 credentials */
 	int32_t initialized;			/* Have we unpacked data from snis server for this bridge? */
 	struct snis_entity entity;		/* used to hold some of the bridge state */
 	char starsystem_name[SSGL_LOCATIONSIZE];/* Current location of this bridge */
@@ -2848,7 +2843,7 @@ callbacks for events are implemented.</td></tr>
 <tr><td>snis_gauge.c, snis_gauge.h</td><td>Gauge UI widget</td></tr>
 <tr><td>snis_graph.c, snis_graph.h</td><td>Defines many OpenGL drawing and graphics functions</td></tr>
 <tr><td>snis.h</td><td>Defines many types and constants, most notably struct snis_entity</td></tr>
-<tr><td>snis_hash.c, snis_hash.h</td><td>Defines hash functions used for passwords</td></tr>
+<tr><td>snis_scram.c, snis_scram.h</td><td>Defines self-contained SHA-256, HMAC-SHA-256, PBKDF2-HMAC-SHA-256, and SCRAM-SHA-256 authentication helpers</td></tr>
 <tr><td>snis_keyboard.c, snis_keyboard.h</td><td>Defines key mapping and functions to read key mapping config file</td></tr>
 <tr><td>snis_label.c, snis_label.h</td><td>Label UI widget</td></tr>
 <tr><td>snis_limited_graph.c</td><td>Obsolete. Defines many GDK drawing and graphics functions once used

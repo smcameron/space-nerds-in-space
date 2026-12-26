@@ -367,12 +367,6 @@ GRAPH_OBJS=glad-gles2.o graph_dev_gles.o ${COMMON_GRAPH_OBJS} gles_cap.o
 endif
 endif
 
-ifeq ($(OSX), 0)
-	CRYPTLIBS:=-lcrypt
-else
-	CRYPTLIBS:=""
-endif
-
 _COMMONOBJS=mathutils.o snis_alloc.o snis_socket_io.o snis_marshal.o \
 		bline.o shield_strength.o stacktrace.o snis_ship_type.o \
 		snis_faction.o mtwist.o names.o infinite-taunt.o snis_damcon_systems.o \
@@ -390,12 +384,12 @@ _SERVEROBJS=snis_server.o starbase-comms.o \
 		docking_port.o elastic_collision.o snis_nl.o spelled_numbers.o \
 		snis_server_tracker.o snis_bridge_update_packet.o solarsystem_config.o a_star.o \
 		key_value_parser.o nonuniform_random_sampler.o oriented_bounding_box.o shape_collision.o \
-		graph_dev_mesh_stub.o turret_aimer.o snis_hash.o snis_server_debug.o \
+		graph_dev_mesh_stub.o turret_aimer.o snis_server_debug.o \
 		ship_registration.o talking_stick.o transport_contract.o
 SERVEROBJS=${COMMONOBJS} $(patsubst %,$(OD)/%,${_SERVEROBJS})
 
 _MULTIVERSEOBJS=snis_multiverse.o snis_marshal.o snis_socket_io.o mathutils.o mtwist.o stacktrace.o \
-		snis_hash.o snis_scram.o quat.o string-utils.o key_value_parser.o snis_bridge_update_packet.o \
+		snis_scram.o quat.o string-utils.o key_value_parser.o snis_bridge_update_packet.o \
 		pthread_util.o rootcheck.o starmap_adjacency.o replacement_assets.o snis_asset_dir.o \
 		snis_bin_dir.o snis_licenses.o net_utils.o commodities.o ${NET_TRANSPORT_OBJ}
 MULTIVERSEOBJS=$(patsubst %,$(OD)/%,${_MULTIVERSEOBJS})
@@ -447,7 +441,7 @@ X11CFLAGS=$(shell $(PKG_CONFIG) --cflags x11)
 
 SSGL=ssgl/libssglclient.a
 LIBS=${GLADLIBS} -Lssgl -lssglclient -ldl -lm ${PNGLIBS}
-MULTIVERSELIBS=-Lssgl -lssglclient ${LRTLIB} -ldl -lm ${CRYPTLIBS}
+MULTIVERSELIBS=-Lssgl -lssglclient ${LRTLIB} -ldl -lm
 SERVERLIBS=${MULTIVERSELIBS} ${LUALIBS} ${PNGLIBS}
 #
 # NOTE: if you get
@@ -1098,15 +1092,10 @@ bin/test_stringutils:	test_stringutils.c Makefile ${BIN} ${ODT} ${OD}/string-uti
 bin/test-space-partition:	space-part.c Makefile ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -DTEST_SPACE_PARTITION -o $@ space-part.c -lm
 
-$(OD)/snis_hash.o:	snis_hash.h
-
 $(OD)/snis_scram.o:	snis_scram.h
 
 bin/test-scram:	snis_scram.c snis_scram.h Makefile ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -DTEST_SNIS_SCRAM -o $@ snis_scram.c
-
-test_snis_crypt:	snis_hash.c snis_hash.h
-	$(CC) -DTEST_SNIS_CRYPT -o test_snis_crypt snis_hash.c ${CRYPTLIBS}
 
 bin/test_marshal:	snis_marshal.c snis_marshal.h ${OD}/stacktrace.o ${OD}/string-utils.o Makefile ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -DTEST_MARSHAL -o $@ ${OD}/stacktrace.o snis_marshal.c ${OD}/string-utils.o -lm
@@ -1145,7 +1134,7 @@ mostly-clean:
 	bin/device-io-sample-1 bin/print_ship_attributes bin/snis_test_audio bin/test_crater \
 	bin/test_snis_dmx test_scipher wwviaudio_basic_test \
 	wwviaudio_recording_test a_star_test a_star_test.o a_star.o test_xdg_base_dir test_pronunciation \
-	test_planetary_atmosphere test_snis_crypt snis_nl spelled_numbers \
+	test_planetary_atmosphere snis_nl spelled_numbers \
 	$(filter %.gz,${MAN1PAGES} ${MAN6PAGES}) \
 	bin/yoke-test-program build_info.h ${METAINFOFILE} \
 	solarsystem_config_test bin/check-endianness.wasm

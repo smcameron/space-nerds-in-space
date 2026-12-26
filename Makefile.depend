@@ -365,7 +365,7 @@ snis_multiverse.o: snis_cardinal_colors.h
 snis_multiverse.o: snis_entity_key_value_specification.h
 snis_multiverse.o: snis_graph.h
 snis_multiverse.o: snis.h
-snis_multiverse.o: snis_hash.h
+snis_multiverse.o: snis_scram.h
 snis_multiverse.o: snis_log.h
 snis_multiverse.o: snis_marshal.h
 snis_multiverse.o: snis_multiverse.h
@@ -437,7 +437,7 @@ snis_server.o: snis_event_callback.h
 snis_server.o: snis_faction.h
 snis_server.o: snis_graph.h
 snis_server.o: snis.h
-snis_server.o: snis_hash.h
+snis_server.o: snis_scram.h
 snis_server.o: snis_log.h
 snis_server.o: snis_marshal.h
 snis_server.o: snis_multiverse.h
