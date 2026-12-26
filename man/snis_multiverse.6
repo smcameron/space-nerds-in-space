@@ -93,21 +93,21 @@ Print the program's version number and exit.
 stderr of snis_multiverse, Can be useful for debugging.  This file can
 be relocated via the SNIS_LOG_DIR environment variable.
 .TP
-\fB$SNIS_DB_DIR/snisdb\fR,
+\fB$SNIS_DB_DIR/snisdb-v2\fR,
 .TP
-\fB$XDG_DATA_HOME/space-nerds-in-space/snisdb\fR,
+\fB$XDG_DATA_HOME/space-nerds-in-space/snisdb-v2\fR,
 .TP
-\fB$HOME/.local/share/space-nerds-in-space/snisdb\fR
+\fB$HOME/.local/share/space-nerds-in-space/snisdb-v2\fR
 Directory containing a database of bridge data.  This database is used for verifying
 username/passwords for bridges and for storing bridge state to allow bridges to transition
 from one snis_server instance to another.
 
-If neither XDG_DATA_HOME nor SNIS_DB_DIR is set, then snisdb is stored in
+If neither XDG_DATA_HOME nor SNIS_DB_DIR is set, then snisdb-v2 is stored in
 $HOME/.local/share/space-nerds-in-space.
-If the environment variable SNIS_DB_DIR is set, then snisdb is stored in
+If the environment variable SNIS_DB_DIR is set, then snisdb-v2 is stored in
 $SNIS_DB_DIR.
 Finally if XDG_DATA_HOME is set, and is an absolute path,
-then snisdb is stored in $XDG_DATA_HOME/space-nerds-in-space.
+then snisdb-v2 is stored in $XDG_DATA_HOME/space-nerds-in-space.
 .PP
 .SH ENVIRONMENT VARIABLES
 .TP

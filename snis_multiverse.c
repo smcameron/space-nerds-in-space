@@ -93,7 +93,7 @@ persisted in a simple database by snis_multiverse.
 
 static char *asset_dir;
 static char *lobby, *nick, *location;
-#define DEFAULT_DATABASE_ROOT "./snisdb"
+#define DEFAULT_DATABASE_ROOT "./snisdb-v2"
 static char *database_root = DEFAULT_DATABASE_ROOT;
 static char snis_db_dir[PATH_MAX] = { 0 };
 static const int database_mode = 0744;
@@ -1931,6 +1931,7 @@ static int start_listener_thread(void)
 static int restore_data_from_file(const char *path)
 {
 	int i;
+	size_t len;
 	char *hexkey = NULL;
 	uint8_t ship_key[SNIS_SCRAM_SHIP_KEY_LEN];
 	char *tmppath = NULL;
@@ -1939,12 +1940,18 @@ static int restore_data_from_file(const char *path)
 		goto error;
 
 	/* We expect path to be of the form 'something/something/something/hexkey.data' */
-	i = strlen(path) - 1;
-	if (path[i] == '/') /* ends with slash... nope. */
+	len = strlen(path);
+	if (len == 0 || path[len - 1] == '/') /* empty or ends with slash... nope. */
 		goto error;
+	if (len < 6 || strcmp(&path[len - 5], ".data") != 0) {
+		fprintf(stderr, "snis_multiverse: ignoring non-data file '%s'\n", path);
+		return 0;
+	}
 
 	tmppath = strdup(path);
-	for (; i >= 0; i--) {
+	if (!tmppath)
+		goto error;
+	for (i = (int) len - 1; i >= 0; i--) {
 		if (tmppath[i] == '.')
 			tmppath[i] = '\0';  /* Cut off the ".data" at the end. */
 		if (tmppath[i] == '/') {
@@ -1953,17 +1960,23 @@ static int restore_data_from_file(const char *path)
 		}
 	}
 	if (i < 0 || !hexkey) {
-		fprintf(stderr, "bridge data filename '%s' doesn't look right.\n", path);
-		goto error;
+		fprintf(stderr, "snis_multiverse: ignoring unrecognized or legacy bridge file '%s'\n",
+			path);
+		free(tmppath);
+		return 0;
 	}
 	if (snis_scram_parse_hex(hexkey, ship_key, SNIS_SCRAM_SHIP_KEY_LEN) != 0) {
-		fprintf(stderr, "bridge data filename '%s' is not a valid %d-char hex ship key.\n",
-			path, SNIS_SCRAM_SHIP_KEY_LEN * 2);
-		goto error;
+		fprintf(stderr, "snis_multiverse: ignoring unrecognized or legacy bridge file '%s'\n",
+			path);
+		free(tmppath);
+		return 0;
 	}
-	if (restore_bridge_info(path, &ship[nbridges], ship_key)) {
-		fprintf(stderr, "Failed to read bridge info from %s\n", path);
-		goto error;
+	if (restore_bridge_info(path, &ship[nbridges], ship_key) != 0) {
+		fprintf(stderr, "snis_multiverse: ignoring unreadable or legacy bridge file '%s'\n",
+			path);
+		memset(&ship[nbridges], 0, sizeof(ship[nbridges]));
+		free(tmppath);
+		return 0;
 	}
 	nbridges++;
 	free(tmppath);

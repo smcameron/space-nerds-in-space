@@ -297,21 +297,21 @@ start_snis_multiverse()
 		exempt=
 	fi
 
-	if [ ! -d "$SNIS_DB_DIR"/snisdb ]
+	if [ ! -d "$SNIS_DB_DIR"/snisdb-v2 ]
 	then
-		printf "%s/snisdb/ does not exist, creating directory.\n" "$SNIS_DB_DIR" 1>&2
-		mkdir -p "$SNIS_DB_DIR"/snisdb
+		printf "%s/snisdb-v2/ does not exist, creating directory.\n" "$SNIS_DB_DIR" 1>&2
+		mkdir -p "$SNIS_DB_DIR"/snisdb-v2
 		if [ "$?" != "0" ]
 		then
-			printf "mkdir %s/snisdb failed.\n" "$SNIS_DB_DIR"
+			printf "mkdir %s/snisdb-v2 failed.\n" "$SNIS_DB_DIR"
 		fi
-		if [ ! -d "$SNIS_DB_DIR"/snisdb ]
+		if [ ! -d "$SNIS_DB_DIR"/snisdb-v2 ]
 		then
-			printf "Directory %s/snisdb does not exist, snis_multiverse will not run without it, please create it.\n" "$SNIS_DB_DIR" 1>&2
+			printf "Directory %s/snisdb-v2 does not exist, snis_multiverse will not run without it, please create it.\n" "$SNIS_DB_DIR" 1>&2
 			printf "Failed to start multiverse server\n" 1>&2
 			return;
 		fi
-		printf "Created %s/snisdb for snis_multiverse\n" "$SNIS_DB_DIR" 1>&2
+		printf "Created %s/snisdb-v2 for snis_multiverse\n" "$SNIS_DB_DIR" 1>&2
 	fi
 	check_for_unexpected_lockdir /tmp/snis_multiverse_lock snis_multiverse
 	(${SNIS_MULTIVERSE} $autowrangle -l "${LOBBYHOST}" -n nickname -L narnia $exempt \
