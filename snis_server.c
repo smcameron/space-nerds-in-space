@@ -29294,8 +29294,10 @@ static int add_new_player(struct game_client *c, int enforce_solarsystem)
 	fprintf(stderr, "%s: reading update player packet\n", logprefix());
 	rc = snis_readsocket(c->socket, &app, sizeof(app));
 	fprintf(stderr, "%s: read update player packet, rc = %d\n", logprefix(), rc);
-	if (rc)
+	if (rc) {
+		close(c->socket);
 		return rc;
+	}
 	app.role = ntohl(app.role);
 	if (app.opcode != OPCODE_UPDATE_PLAYER) {
 		fprintf(stderr, "%s: bad opcode %d\n", logprefix(), app.opcode);
@@ -29320,6 +29322,21 @@ static int add_new_player(struct game_client *c, int enforce_solarsystem)
 		double x, z;
 		fprintf(stderr, "%s: didn't find bridge, make new one\n", logprefix());
 
+		if (nbridges >= MAXCLIENTS) {
+			struct packed_buffer *pb = packed_buffer_allocate(256);
+
+			fprintf(stderr, "%s: too many bridges, can't create\n", logprefix());
+			if (pb) {
+				packed_buffer_append(pb, "bb", OPCODE_ADD_PLAYER_ERROR,
+							ADD_PLAYER_ERROR_TOO_MANY_BRIDGES);
+				packed_buffer_append_u16(pb, (uint16_t) 1);
+				packed_buffer_append_raw(pb, "x", 1);
+				pb_queue_to_client(c, pb);
+				write_queued_updates_to_client(c, 4, &no_write_count);
+			}
+			close(c->socket);
+			return -1;
+		}
 		for (int i = 0; i < 100; i++) {
 			x = XKNOWN_DIM * (double) rand() / (double) RAND_MAX;
 			z = ZKNOWN_DIM * (double) rand() / (double) RAND_MAX;
@@ -29379,11 +29396,15 @@ static int add_new_player(struct game_client *c, int enforce_solarsystem)
 
 		struct packed_buffer *pb = packed_buffer_allocate(256);
 
-		packed_buffer_append(pb, "bb", OPCODE_ADD_PLAYER_ERROR, ADD_PLAYER_ERROR_SHIP_ALREADY_EXISTS);
-		packed_buffer_append_u16(pb, (uint16_t) 1);
-		packed_buffer_append_raw(pb, "x", 1);
-		pb_queue_to_client(c, pb);
-		write_queued_updates_to_client(c, 4, &no_write_count);
+		if (pb) {
+			packed_buffer_append(pb, "bb", OPCODE_ADD_PLAYER_ERROR,
+						ADD_PLAYER_ERROR_SHIP_ALREADY_EXISTS);
+			packed_buffer_append_u16(pb, (uint16_t) 1);
+			packed_buffer_append_raw(pb, "x", 1);
+			pb_queue_to_client(c, pb);
+			write_queued_updates_to_client(c, 4, &no_write_count);
+		}
+		close(c->socket);
 		return -1;
 	}
 
@@ -29438,9 +29459,11 @@ static void snis_server_cross_check_opcodes(struct game_client *c)
 /* Creates a thread for each incoming connection... */
 static void service_connection(int connection)
 {
-	int i, j, rc, flag = 1;
+	int i, j, rc, read_rc, write_rc, flag = 1;
 	int bridgenum, client_count;
 	int thread_count, iterations;
+	int enforce_solarsystem;
+	uint32_t shipid;
 
 	log_client_info(SNIS_INFO, connection, "servicing snis_client connection\n");
         /* get connection moved off the stack so that when the thread needs it,
@@ -29462,22 +29485,27 @@ static void service_connection(int connection)
 		return;
 	}
 
-	int enforce_solarsystem = check_solarsystem_enforcement(connection);
+	enforce_solarsystem = check_solarsystem_enforcement(connection);
+	if (enforce_solarsystem < 0) {
+		log_client_info(SNIS_ERROR, connection, "disconnected, protocol error\n");
+		close(connection);
+		return;
+	}
 
 	pthread_mutex_lock(&universe_mutex);
 	client_lock();
-	if (nclients >= MAXCLIENTS) {
-		client_unlock();
-		pthread_mutex_unlock(&universe_mutex);
-		snis_log(SNIS_ERROR, "Too many clients.\n");
-		/* TODO: isn't there more to do here?  Close the socket, etc? */
-		return;
-	}
 
 	/* Set i to a free slot in client[], or to nclients if none free */
 	for (i = 0; i < nclients; i++)
 		if (client[i].refcount == 0)
 			break;
+	if (i >= MAXCLIENTS) {
+		client_unlock();
+		pthread_mutex_unlock(&universe_mutex);
+		snis_log(SNIS_ERROR, "Too many clients.\n");
+		close(connection);
+		return;
+	}
 	if (i == nclients)
 		nclients++;
 
@@ -29507,26 +29535,30 @@ static void service_connection(int connection)
 
 	/* initialize refcount to 1 to keep client[i] from getting reaped. */
 	client[i].refcount = 1;
+	bridgenum = client[i].bridge;
+	shipid = bridgelist[bridgenum].shipid;
+
+	snis_server_cross_check_opcodes(&client[i]);
+	queue_set_solarsystem(&client[i]);
 
 	/* create threads... */
-	rc = create_thread(&client[i].read_thread,
+	read_rc = create_thread(&client[i].read_thread,
 		per_client_read_thread, (void *) &client[i], "sniss-reader", 1);
-	if (rc) {
+	if (read_rc) {
 		snis_log(SNIS_ERROR, "per client read thread, create_thread failed: %d %s %s\n",
-			rc, strerror(rc), strerror(errno));
+			read_rc, strerror(read_rc), strerror(errno));
 	}
-	rc = create_thread(&client[i].write_thread,
+	write_rc = create_thread(&client[i].write_thread,
 		per_client_write_thread, (void *) &client[i], "sniss-writer", 1);
-	if (rc) {
+	if (write_rc) {
 		snis_log(SNIS_ERROR, "per client write thread, create_thread failed: %d %s %s\n",
-			rc, strerror(rc), strerror(errno));
+			write_rc, strerror(write_rc), strerror(errno));
 	}
 	client_count = 0;
-	bridgenum = client[i].bridge;
 	for (j = 0; j < nclients; j++) {
 		if (client[j].refcount && client[j].bridge == bridgenum)
 			client_count++;
-	} 
+	}
 
 	client_unlock();
 	pthread_mutex_unlock(&universe_mutex);
@@ -29536,31 +29568,32 @@ static void service_connection(int connection)
 		if (announce_players)
 			snis_queue_add_global_text_to_speech("star ship has joined");
 		send_demon_console_msg("NEW BRIDGE JOINED %d, SHIP %d\n",
-			bridgenum, bridgelist[bridgenum].shipid);
+			bridgenum, shipid);
 	} else {
-		/* snis_queue_add_sound(CREWMEMBER_JOINED, ROLE_ALL,
-					bridgelist[bridgenum].shipid); */
+		/* snis_queue_add_sound(CREWMEMBER_JOINED, ROLE_ALL, shipid); */
 		if (announce_players)
-			snis_queue_add_text_to_speech("crew member has joined.", ROLE_TEXT_TO_SPEECH,
-					bridgelist[bridgenum].shipid);
+			snis_queue_add_text_to_speech("crew member has joined.",
+					ROLE_TEXT_TO_SPEECH, shipid);
 		send_demon_console_msg("CREW MEMBER JOINED BRIDGE %d, SHIP %d\n",
-			bridgenum, bridgelist[bridgenum].shipid);
+			bridgenum, shipid);
 	}
 
 	/* Wait for at least one of the threads to prevent premature reaping */
-	iterations = 0;
-	do {
-		pthread_mutex_lock(&universe_mutex);
-		client_lock();
-		thread_count = client[i].refcount;
-		client_unlock();
-		pthread_mutex_unlock(&universe_mutex);
-		if (thread_count < 2)
-			usleep(1000);
-		iterations++;
-		if (iterations > 1000 && (iterations % 1000) == 0)
-			printf("Way too many iterations at %s:%d\n", __FILE__, __LINE__);
-	} while (thread_count < 2);
+	if (read_rc == 0 || write_rc == 0) {
+		iterations = 0;
+		do {
+			pthread_mutex_lock(&universe_mutex);
+			client_lock();
+			thread_count = client[i].refcount;
+			client_unlock();
+			pthread_mutex_unlock(&universe_mutex);
+			if (thread_count < 2)
+				usleep(1000);
+			iterations++;
+			if (iterations > 1000 && (iterations % 1000) == 0)
+				printf("Way too many iterations at %s:%d\n", __FILE__, __LINE__);
+		} while (thread_count < 2);
+	}
 
 	/* release this thread's reference */
 	pthread_mutex_lock(&universe_mutex);
@@ -29569,8 +29602,6 @@ static void service_connection(int connection)
 	client_unlock();
 	pthread_mutex_unlock(&universe_mutex);
 
-	snis_server_cross_check_opcodes(&client[i]);
-	queue_set_solarsystem(&client[i]);
 	snis_log(SNIS_INFO, "bottom of 'service connection'\n");
 }
 
