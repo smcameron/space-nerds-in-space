@@ -35483,12 +35483,6 @@ static int process_multiverse_update_bridge_passengers(struct multiverse_server_
 	o = &go[index];
 
 	if (len > sizeof(data)) {
-		fprintf(stderr, "snis_readsocket: %s%d: %s\n", __FILE__, __LINE__, strerror(errno));
-		pthread_mutex_unlock(&universe_mutex);
-		return -1;
-	}
-	len = ntohl(len);
-	if (len > sizeof(data)) {
 		fprintf(stderr, "Bad length in update_bridge_passengers\n");
 		pthread_mutex_unlock(&universe_mutex);
 		return -1;
