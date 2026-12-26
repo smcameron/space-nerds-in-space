@@ -28416,7 +28416,7 @@ static int check_solarsystem_enforcement(int connection)
 	return (int) !!enforcement;
 }
 
-static int lookup_bridge(unsigned char *shipname, unsigned char *password)
+static int lookup_bridge(const unsigned char *shipname, const unsigned char *password)
 {
 	int i;
 
@@ -29285,56 +29285,73 @@ static void fill_default_presets(int bridgeid)
 	bridgelist[bridgeid].persistent_bridge_data.engineering_preset[1][17]	= 255;	/* lifesupport coolant */
 }
 
-static int add_new_player(struct game_client *c, int enforce_solarsystem)
+static void set_socket_recv_timeout(int sock, int seconds)
+{
+	struct timeval tv;
+
+	tv.tv_sec = seconds;
+	tv.tv_usec = 0;
+	(void) setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+}
+
+static void send_add_player_error_and_close(int connection, uint8_t err)
+{
+	struct packed_buffer *pb = packed_buffer_allocate(16);
+
+	if (pb) {
+		packed_buffer_append(pb, "bb", OPCODE_ADD_PLAYER_ERROR, err);
+		packed_buffer_append_u16(pb, (uint16_t) 1);
+		packed_buffer_append_raw(pb, "x", 1);
+		(void) snis_writesocket(connection, pb->buffer, pb->buffer_cursor);
+		packed_buffer_free(pb);
+	}
+	close(connection);
+}
+
+static int read_add_player_packet(int connection, struct add_player_packet *app)
 {
 	int rc;
-	struct add_player_packet app;
-	uint8_t no_write_count = 0;
 
 	fprintf(stderr, "%s: reading update player packet\n", logprefix());
-	rc = snis_readsocket(c->socket, &app, sizeof(app));
+	rc = snis_readsocket(connection, app, sizeof(*app));
 	fprintf(stderr, "%s: read update player packet, rc = %d\n", logprefix(), rc);
-	if (rc) {
-		close(c->socket);
+	if (rc)
 		return rc;
+	app->role = ntohl(app->role);
+	if (app->opcode != OPCODE_UPDATE_PLAYER) {
+		fprintf(stderr, "%s: bad opcode %d\n", logprefix(), app->opcode);
+		snis_log(SNIS_ERROR, "bad opcode %d\n", app->opcode);
+		return -1;
 	}
-	app.role = ntohl(app.role);
-	if (app.opcode != OPCODE_UPDATE_PLAYER) {
-		fprintf(stderr, "%s: bad opcode %d\n", logprefix(), app.opcode);
-		snis_log(SNIS_ERROR, "bad opcode %d\n", app.opcode);
-		goto protocol_error;
-	}
-	app.shipname[19] = '\0';
-	app.password[19] = '\0';
+	app->shipname[SHIPNAME_LEN - 1] = '\0';
+	app->password[PASSWORD_LEN - 1] = '\0';
 
-	if (insane(app.shipname, 20) || insane(app.password, 20)) {
+	if (insane(app->shipname, SHIPNAME_LEN) || insane(app->password, PASSWORD_LEN)) {
 		fprintf(stderr, "%s: name or password\n", logprefix());
 		snis_log(SNIS_ERROR, "Bad ship name or password\n");
-		goto protocol_error;
+		return -1;
 	}
-	fprintf(stderr, "%s: new client: sn='%s', create = %hhu\n",
-			logprefix(), app.shipname, app.new_ship);
+	return 0;
+}
 
-	c->bridge = lookup_bridge(app.shipname, app.password);
+static int add_new_player(struct game_client *c, const struct add_player_packet *app,
+				int enforce_solarsystem, uint8_t *err_out)
+{
+	*err_out = 0;
+
+	fprintf(stderr, "%s: new client: sn='%s', create = %hhu\n",
+			logprefix(), app->shipname, app->new_ship);
+
+	c->bridge = lookup_bridge(app->shipname, app->password);
 	fprintf(stderr, "%s: c->bridge = %d\n", logprefix(), c->bridge);
-	c->role = verify_role(app.role);
+	c->role = verify_role(app->role);
 	if (c->bridge == -1) { /* didn't find our bridge, make a new one. */
 		double x, z;
 		fprintf(stderr, "%s: didn't find bridge, make new one\n", logprefix());
 
 		if (nbridges >= MAXCLIENTS) {
-			struct packed_buffer *pb = packed_buffer_allocate(256);
-
 			fprintf(stderr, "%s: too many bridges, can't create\n", logprefix());
-			if (pb) {
-				packed_buffer_append(pb, "bb", OPCODE_ADD_PLAYER_ERROR,
-							ADD_PLAYER_ERROR_TOO_MANY_BRIDGES);
-				packed_buffer_append_u16(pb, (uint16_t) 1);
-				packed_buffer_append_raw(pb, "x", 1);
-				pb_queue_to_client(c, pb);
-				write_queued_updates_to_client(c, 4, &no_write_count);
-			}
-			close(c->socket);
+			*err_out = ADD_PLAYER_ERROR_TOO_MANY_BRIDGES;
 			return -1;
 		}
 		for (int i = 0; i < 100; i++) {
@@ -29343,12 +29360,15 @@ static int add_new_player(struct game_client *c, int enforce_solarsystem)
 			if (dist3d(x - SUNX, 0, z - SUNZ) > SUN_DIST_LIMIT)
 				break;
 		}
-		c->ship_index = add_player(x, z, 0.0, 0.0, M_PI / 2.0, app.warpgate_number, app.requested_faction);
+		c->ship_index = add_player(x, z, 0.0, 0.0, M_PI / 2.0, app->warpgate_number, app->requested_faction);
 		c->shipid = go[c->ship_index].id;
-		strcpy(go[c->ship_index].sdata.name, (const char * restrict) app.shipname);
+		strlcpy(go[c->ship_index].sdata.name, (const char *) app->shipname,
+				sizeof(go[c->ship_index].sdata.name));
 		memset(&bridgelist[nbridges], 0, sizeof(bridgelist[nbridges]));
-		strcpy((char *) bridgelist[nbridges].shipname, (const char *) app.shipname);
-		strcpy((char *) bridgelist[nbridges].password, (const char *) app.password);
+		strlcpy((char *) bridgelist[nbridges].shipname, (const char *) app->shipname,
+				sizeof(bridgelist[nbridges].shipname));
+		strlcpy((char *) bridgelist[nbridges].password, (const char *) app->password,
+				sizeof(bridgelist[nbridges].password));
 		bridgelist[nbridges].shipid = c->shipid;
 		bridgelist[nbridges].comms_channel = c->shipid;
 		bridgelist[nbridges].npcbot.channel = (uint32_t) -1;
@@ -29357,7 +29377,7 @@ static int add_new_player(struct game_client *c, int enforce_solarsystem)
 		bridgelist[nbridges].current_displaymode = DISPLAYMODE_MAINSCREEN;
 		bridgelist[nbridges].verified = BRIDGE_UNVERIFIED;
 		bridgelist[nbridges].requested_verification = 0;
-		bridgelist[nbridges].requested_creation = !!app.new_ship;
+		bridgelist[nbridges].requested_creation = !!app->new_ship;
 		bridgelist[nbridges].nclients = 1;
 		bridgelist[nbridges].selected_waypoint = -1;
 		bridgelist[nbridges].nwaypoints = 0;
@@ -29386,25 +29406,14 @@ static int add_new_player(struct game_client *c, int enforce_solarsystem)
 		nbridges++;
 		schedule_callback(event_callback, &callback_schedule,
 				"player-respawn-event", (double) c->shipid);
-	} else if (c->bridge != -1 && !app.new_ship) { /* join existing ship */
+	} else if (c->bridge != -1 && !app->new_ship) { /* join existing ship */
 		fprintf(stderr, "%s: join existing ship\n", logprefix());
 		c->shipid = bridgelist[c->bridge].shipid;
 		c->ship_index = lookup_by_id(c->shipid);
 		bridgelist[c->bridge].nclients++;
-	} else if (c->bridge != -1 && app.new_ship) { /* ship already exists, can't create */
+	} else if (c->bridge != -1 && app->new_ship) { /* ship already exists, can't create */
 		fprintf(stderr, "%s: ship already exists, can't create\n", logprefix());
-
-		struct packed_buffer *pb = packed_buffer_allocate(256);
-
-		if (pb) {
-			packed_buffer_append(pb, "bb", OPCODE_ADD_PLAYER_ERROR,
-						ADD_PLAYER_ERROR_SHIP_ALREADY_EXISTS);
-			packed_buffer_append_u16(pb, (uint16_t) 1);
-			packed_buffer_append_raw(pb, "x", 1);
-			pb_queue_to_client(c, pb);
-			write_queued_updates_to_client(c, 4, &no_write_count);
-		}
-		close(c->socket);
+		*err_out = ADD_PLAYER_ERROR_SHIP_ALREADY_EXISTS;
 		return -1;
 	}
 
@@ -29435,11 +29444,6 @@ static int add_new_player(struct game_client *c, int enforce_solarsystem)
 	}
 
 	return 0;
-
-protocol_error:
-	log_client_info(SNIS_ERROR, c->socket, "disconnected, protocol error\n");
-	close(c->socket);
-	return -1;
 }
 
 static void snis_server_cross_check_opcodes(struct game_client *c)
@@ -29456,7 +29460,7 @@ static void snis_server_cross_check_opcodes(struct game_client *c)
 	/* fprintf(stderr, "snis_server: submitted last cross check\n"); */
 }
 
-/* Creates a thread for each incoming connection... */
+/* Runs on a detached per-connection thread for each incoming connection... */
 static void service_connection(int connection)
 {
 	int i, j, rc, read_rc, write_rc, flag = 1;
@@ -29464,10 +29468,12 @@ static void service_connection(int connection)
 	int thread_count, iterations;
 	int enforce_solarsystem;
 	uint32_t shipid;
+	uint8_t err = 0;
+	struct add_player_packet app;
 
 	log_client_info(SNIS_INFO, connection, "servicing snis_client connection\n");
-        /* get connection moved off the stack so that when the thread needs it,
-	 * it's actually still around. 
+	/* get connection moved off the stack so that when the thread needs it,
+	 * it's actually still around.
 	 */
 
 	i = setsockopt(connection, IPPROTO_TCP, TCP_NODELAY, (char *) &flag, sizeof(int));
@@ -29478,6 +29484,8 @@ static void service_connection(int connection)
 	if (i < 0)
 		snis_log(SNIS_ERROR, "setsockopt(IPTOS_LOWDELAY) failed: %s.\n", strerror(errno));
 
+	set_socket_recv_timeout(connection, 30);
+
 	if (verify_client_protocol(connection)) {
 		log_client_info(SNIS_ERROR, connection, "disconnected, protocol violation\n");
 		fprintf(stderr, "%s: connection terminated protocol violation\n", logprefix());
@@ -29487,6 +29495,12 @@ static void service_connection(int connection)
 
 	enforce_solarsystem = check_solarsystem_enforcement(connection);
 	if (enforce_solarsystem < 0) {
+		log_client_info(SNIS_ERROR, connection, "disconnected, protocol error\n");
+		close(connection);
+		return;
+	}
+
+	if (read_add_player_packet(connection, &app) != 0) {
 		log_client_info(SNIS_ERROR, connection, "disconnected, protocol error\n");
 		close(connection);
 		return;
@@ -29520,7 +29534,7 @@ static void service_connection(int connection)
 	packed_buffer_queue_init(&client[i].client_write_queue);
 
 	fprintf(stderr, "%s: calling add new player\n", logprefix());
-	rc = add_new_player(&client[i], enforce_solarsystem);
+	rc = add_new_player(&client[i], &app, enforce_solarsystem, &err);
 	if (rc) {
 		/* Only give the slot back if it was added on the end.  A reused
 		 * hole stays a hole: other clients may follow it in client[].
@@ -29529,6 +29543,10 @@ static void service_connection(int connection)
 			nclients--;
 		client_unlock();
 		pthread_mutex_unlock(&universe_mutex);
+		if (err != 0)
+			send_add_player_error_and_close(connection, err);
+		else
+			close(connection);
 		return;
 	}
 
@@ -29538,6 +29556,7 @@ static void service_connection(int connection)
 	bridgenum = client[i].bridge;
 	shipid = bridgelist[bridgenum].shipid;
 
+	set_socket_recv_timeout(connection, 0);
 	snis_server_cross_check_opcodes(&client[i]);
 	queue_set_solarsystem(&client[i]);
 
@@ -29603,6 +29622,24 @@ static void service_connection(int connection)
 	pthread_mutex_unlock(&universe_mutex);
 
 	snis_log(SNIS_INFO, "bottom of 'service connection'\n");
+}
+
+#define MAX_PENDING_HANDSHAKES 64
+static pthread_mutex_t pending_handshakes_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int pending_handshakes = 0;
+
+static void *service_connection_thread(void *arg)
+{
+	int *conn_ptr = arg;
+	int connection = *conn_ptr;
+
+	free(conn_ptr);
+	service_connection(connection);
+
+	pthread_mutex_lock(&pending_handshakes_mutex);
+	pending_handshakes--;
+	pthread_mutex_unlock(&pending_handshakes_mutex);
+	return NULL;
 }
 
 static pthread_t listener_thread;
@@ -29802,7 +29839,40 @@ static void *listener_thread_fn(__attribute__((unused)) void *unused)
 			close(connection);
 			continue;
 		}
-		service_connection(connection);
+		pthread_mutex_lock(&pending_handshakes_mutex);
+		if (pending_handshakes >= MAX_PENDING_HANDSHAKES) {
+			pthread_mutex_unlock(&pending_handshakes_mutex);
+			snis_log(SNIS_WARN, "Too many pending handshakes, dropping connection.\n");
+			close(connection);
+			continue;
+		}
+		pending_handshakes++;
+		pthread_mutex_unlock(&pending_handshakes_mutex);
+
+		int *conn_ptr = malloc(sizeof(*conn_ptr));
+
+		if (!conn_ptr) {
+			pthread_mutex_lock(&pending_handshakes_mutex);
+			pending_handshakes--;
+			pthread_mutex_unlock(&pending_handshakes_mutex);
+			close(connection);
+			continue;
+		}
+		*conn_ptr = connection;
+
+		pthread_t conn_thread;
+
+		rc = create_thread(&conn_thread, service_connection_thread,
+					conn_ptr, "sniss-accept", 1);
+		if (rc) {
+			snis_log(SNIS_ERROR, "service_connection_thread create_thread failed: %d %s %s\n",
+				rc, strerror(rc), strerror(errno));
+			free(conn_ptr);
+			pthread_mutex_lock(&pending_handshakes_mutex);
+			pending_handshakes--;
+			pthread_mutex_unlock(&pending_handshakes_mutex);
+			close(connection);
+		}
 	}
 }
 
