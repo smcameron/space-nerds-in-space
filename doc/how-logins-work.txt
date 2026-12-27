@@ -1,0 +1,504 @@
+How Logins and Authentication Work in Space Nerds In Space
+===========================================================
+
+This document describes how authentication and login work across snis_client,
+snis_server, snis_multiverse, and ssgl_server.
+
+
+1. Overview and Process Roles
+-----------------------------
+
+SNIS uses two distinct authentication mechanisms, both implemented without
+external cryptography libraries in snis_scram.c / snis_scram.h:
+
+  - Player ship registration and login (snis_client <-> snis_server,
+    optionally relayed to snis_multiverse): SCRAM-SHA-256 mutual
+    challenge-response (SCRAM SHA 256 == Salted Challenge Response
+    Authentication Mechanism with SHA-256).  Plaintext passwords are
+    never sent over the network and never persisted to disk.
+
+  - Server-to-multiverse link authentication (snis_server <->
+    snis_multiverse): mutual HMAC-SHA-256 challenge-response using a
+    shared secret file (multiverse.key).  (HMAC == Hash-based
+    Message Authentication Code).
+
+Process roles:
+
+  ssgl_server
+      Pure directory/discovery service (default TCP port 2914).  It does
+      NOT handle passwords, verifiers, or authentication.  It only lets:
+        - snis_client discover snis_server instances (game_type = "SNIS"),
+        - snis_server discover snis_multiverse (game_type = "SNIS-MVERSE"),
+        - snis_client locate the destination snis_server during redirects
+          and warp-gate transits.
+      Bypassing the lobby with --nolobby skips ssgl_server entirely, and is
+      mutually exclusive with multiverse mode (-m) on snis_server.
+
+  snis_client
+      Collects shipname (up to 19 bytes + NUL, SHIPNAME_LEN = 20) and
+      password from the Network Setup UI or --starship / --pw flags.  It
+      never transmits the plaintext password and never saves it to user
+      preferences, though it retains it in memory so it can automatically
+      re-authenticate after redirects and warp-gate transits.
+
+  snis_server
+      Accepts client TCP connections (local networks only unless
+      --allow-remote-networks is given, at most MAX_PENDING_HANDSHAKES = 64
+      concurrent handshakes, 30-second recv timeout during the handshake).
+      In standalone mode it runs SCRAM locally against in-memory bridge
+      records.  When started with -m <location>, it relays each handshake
+      synchronously to snis_multiverse.
+
+  snis_multiverse
+      Authoritative store for per-ship SCRAM verifiers, persistent bridge
+      state, and star-system residency across all snis_server instances.
+
+
+2. Cryptographic Primitives and Ship Identity (snis_scram.[ch])
+---------------------------------------------------------------
+
+snis_scram.c provides self-contained SHA-256, HMAC-SHA-256,
+PBKDF2-HMAC-SHA-256, /dev/urandom randomness (snis_scram_random_bytes()),
+constant-time comparison (snis_scram_consttime_eq()), and volatile memory
+scrubbing (snis_scram_memzero()).
+
+Key lengths and parameters:
+
+  SNIS_SCRAM_HASH_LEN            32 bytes (SHA-256 / HMAC-SHA-256)
+  SNIS_SCRAM_SALT_LEN            16 bytes
+  SNIS_SCRAM_NONCE_LEN           24 bytes
+  SNIS_SCRAM_SHIP_KEY_LEN        32 bytes
+  SNIS_SCRAM_DEFAULT_ITERATIONS  100000
+  SNIS_SCRAM_MIN_ITERATIONS      4096
+  SNIS_SCRAM_MAX_ITERATIONS      2000000
+
+Ship lookup key (32 bytes):
+
+  ship_key = SHA-256("snis-ship-v1:" || shipname)
+
+Both snis_server and snis_multiverse index ships by ship_key rather than
+raw ship names.
+
+Per-ship verifier (struct snis_scram_verifier):
+
+  salt            16 random bytes
+  iterations      PBKDF2 iteration count in [4096, 2000000]
+  SaltedPassword  = PBKDF2-HMAC-SHA-256(password, salt, iterations, 32)
+  ClientKey       = HMAC-SHA-256(SaltedPassword, "Client Key")
+  stored_key      = SHA-256(ClientKey)                      (32 bytes)
+  server_key      = HMAC-SHA-256(SaltedPassword, "Server Key") (32 bytes)
+
+Only salt, iterations, stored_key, and server_key are kept on the server
+or written to disk.
+
+Handshake transcript hash (32 bytes):
+
+  auth_hash = SHA-256("snis-scram-v1:" ||
+                      be16(strlen(shipname)) || shipname ||
+                      client_nonce[24] || server_nonce[24] ||
+                      salt[16] || be32(iterations))
+
+Login proof and mutual signature:
+
+  Client side (snis_scram_client_proof()):
+    ClientSignature     = HMAC-SHA-256(stored_key, auth_hash)
+    client_proof        = ClientKey XOR ClientSignature
+    expected_server_sig = HMAC-SHA-256(server_key, auth_hash)
+
+  Verifier side (snis_scram_verify_client_proof()):
+    ClientSignature      = HMAC-SHA-256(verifier.stored_key, auth_hash)
+    recovered_client_key = client_proof XOR ClientSignature
+    verify SHA-256(recovered_client_key) == verifier.stored_key
+           (constant-time comparison)
+    on match: server_sig = HMAC-SHA-256(verifier.server_key, auth_hash)
+
+  Client then checks server_sig == expected_server_sig in constant time.
+
+Registration mutual signature (snis_scram_server_signature()):
+
+  The client derives stored_key and server_key from the server-supplied
+  salt and iterations, sends both keys to the server, computes
+  expected_server_sig = HMAC-SHA-256(server_key, auth_hash), and scrubs
+  its temporary verifier.  The server stores the verifier and returns
+  server_sig = HMAC-SHA-256(server_key, auth_hash) so both sides confirm
+  agreement on the newly registered credentials.
+
+
+3. Server-to-Multiverse Authentication
+--------------------------------------
+
+Before any player can authenticate in multiverse mode, snis_server locates
+snis_multiverse through ssgl_server (snis_server_tracker.c queries
+game_type = "SNIS-MVERSE" and matches location against -m <location>) and
+completes a mutual HMAC-SHA-256 handshake.
+
+Shared key file (multiverse.key):
+
+  A 32-byte random key stored as 64 hex characters (SNIS_MV_KEY_LEN = 32).
+  Default path resolution (snis_mv_default_key_path()):
+
+    1. $SNIS_DB_DIR/multiverse.key
+    2. $XDG_DATA_HOME/space-nerds-in-space/multiverse.key
+    3. $HOME/.local/share/space-nerds-in-space/multiverse.key
+    4. ./multiverse.key
+
+  Both binaries accept --multiverse-key-file <path> to override this path.
+  When snis_multiverse --autowrangle spawns snis_server, it automatically
+  forwards --multiverse-key-file if explicitly configured.
+
+  On startup, snis_multiverse calls snis_mv_load_or_create_key_file(),
+  which loads an existing file or atomically creates a new random key with
+  mode 0600 (O_CREAT | O_EXCL).  snis_server calls snis_mv_load_key_file(),
+  logs a warning if group or other permission bits are set, and refuses to
+  connect if the key file is missing or unreadable.
+
+Handshake sequence (15-second recv timeout on both sides; snis_multiverse
+also drops non-local network IPs unless --allow-remote-networks is set):
+
+  snis_server                                        snis_multiverse
+  -----------                                        ---------------
+      |--- "SNISMULTIVERSE0008" (18B) -------------------->|
+      |<-- "SNISMULTIVERSE0008" (18B) ---------------------|
+      |--- starsystem_name[20] (SSGL_LOCATIONSIZE) ------->|
+      |<-- mv_nonce[24] -----------------------------------|
+      |--- srv_nonce[24] || srv_mac[32] ------------------>|
+      |                                 verify srv_mac     |
+      |<-- mv_mac[32] -------------------------------------|
+      | verify mv_mac                                      |
+
+Exact MAC calculation (snis_mv_compute_auth_mac()):
+
+  transcript = SHA-256("snis-mv-auth-v1:" || role_label || '\0' ||
+                       starsystem_buf[20] || mv_nonce[24] || srv_nonce[24])
+  mac        = HMAC-SHA-256(mv_key, transcript)
+
+  srv_mac uses role_label = "server".
+  mv_mac  uses role_label = "multiverse".
+
+Both MAC checks use snis_scram_consttime_eq().  Once verified, snis_server
+clears the recv timeout, scrubs key/MAC buffers with snis_scram_memzero(),
+and starts its multiverse_reader and multiverse_writer threads.
+
+
+4. Client-to-Server Login Handshake
+-----------------------------------
+
+The entire handshake runs synchronously on the raw TCP socket BEFORE either
+side spawns its reader or writer threads.  This ensures auth packets are
+never interleaved with normal game opcodes.  Multi-byte integer fields are
+in network byte order and all wire structs are #pragma pack(1).
+
+Sequence (multiverse-relayed messages shown on the right):
+
+  snis_client              snis_server                 snis_multiverse
+  -----------              -----------                 ---------------
+      |-- proto_ver (7B) ----->|
+      |-- enforce_ss (1B) ---->|
+      |-- add_player_pkt (52B)>|
+      |                        |-- AUTH_BEGIN (0x03) -------->|
+      |                        |<- AUTH_CHALLENGE (0x04) -----|
+      |<- auth_challenge (48B)-|
+      |  [derive keys/proof]   |
+      |-- auth_response (68B)->|
+      |                        |-- AUTH_FINISH (0x05) ------->|
+      |                        |<- AUTH_RESULT (0x0a) --------|
+      |                        |  [add_new_player()]
+      |                        |-- REQUEST_BRIDGE_STATE (0x0b)-> (if needed)
+      |<- auth_result (56B) ---|
+      |  [verify server_sig]   |
+      |  [start reader/writer] |  [start reader/writer]
+
+Wire steps:
+
+  1. Protocol version (7 bytes, C -> S)
+     SNIS_PROTOCOL_VERSION (currently "SNIS078").  Mismatches close the
+     connection immediately.
+
+  2. Solar-system enforcement flag (1 byte, C -> S)
+     enforce_solarsystem: 1 normally, or 0 during warp-gate transit (or
+     when disable_solarsystem_enforcement is set in the client).
+
+  3. struct add_player_packet (52 bytes, C -> S)
+     - opcode (u8):             OPCODE_UPDATE_PLAYER (104)
+     - new_ship (u8):           1 to create a new ship, 0 to join existing
+     - warpgate_number (u8):    gate index when transiting, else 255 / 0
+     - requested_faction (u8):  player's chosen faction
+     - role (u32, be):          bitmask of ROLE_* station flags
+     - shipname[20]:            NUL-terminated; validated non-empty and
+                                permitted characters by insane()
+     - client_nonce[24]:        fresh random bytes from /dev/urandom
+
+     snis_server computes ship_key = snis_scram_ship_key(shipname).
+
+  4. struct auth_challenge_packet (48 bytes, S -> C)
+     - mode (u8):         0 = SNIS_AUTH_MODE_ERROR
+                          1 = SNIS_AUTH_MODE_REGISTER
+                          2 = SNIS_AUTH_MODE_LOGIN
+     - error_code (u8):   ADD_PLAYER_ERROR_* when mode == ERROR
+     - reserved[2]
+     - iterations (u32, be)
+     - salt[16]
+     - server_nonce[24]:  fresh random bytes from /dev/urandom
+
+  5. struct auth_response_packet (68 bytes, C -> S)
+     - mode (u8):         must echo chal.mode
+     - reserved[3]
+     - data1[32]:         stored_key (REGISTER) or client_proof (LOGIN)
+     - data2[32]:         server_key (REGISTER) or zeroes (LOGIN)
+
+     snis_client scrubs resp with snis_scram_memzero() right after write.
+
+  6. struct auth_result_packet (56 bytes, S -> C)
+     - status (u8):               0 = SNIS_AUTH_RESULT_OK
+                                  1 = SNIS_AUTH_RESULT_ERROR
+                                  2 = SNIS_AUTH_RESULT_WRONG_SOLARSYSTEM
+     - error_code (u8):           ADD_PLAYER_ERROR_* on ERROR or WRONG_SS
+     - reserved[2]
+     - server_sig[32]:            mutual auth tag (valid on OK and WRONG_SS)
+     - resident_solarsystem[20]:  set on WRONG_SOLARSYSTEM
+
+Post-handshake startup:
+
+  - On SNIS_AUTH_RESULT_OK or SNIS_AUTH_RESULT_WRONG_SOLARSYSTEM, the
+    client verifies server_sig against expected_server_sig using
+    snis_scram_consttime_eq(), then zeroes expected_server_sig.
+
+  - On the server, after auth succeeds, service_connection() allocates a
+    client[] slot, calls add_new_player() (creating or joining a bridge in
+    bridgelist[] and queueing OPCODE_ID_CLIENT_SHIP, opcode format checks,
+    and OPCODE_SET_SOLARSYSTEM), sends SNISMV_OPCODE_REQUEST_BRIDGE_STATE
+    if needed, writes auth_result_packet(OK), clears the 30s recv timeout,
+    and starts per_client_read_thread and per_client_write_thread.
+
+  - On the client, stale outbound packets are discarded, displaymode is
+    switched to the station role, and gameserver_reader / gameserver_writer
+    are started.  When OPCODE_ID_CLIENT_SHIP arrives, the client saves
+    shipname to preferences and resets create_ship_v = 0 (join_ship_v = 1)
+    so subsequent warp-gate transits log in rather than trying to create
+    the ship again.
+
+
+5. Standalone Mode vs. Multiverse Mode
+--------------------------------------
+
+Standalone mode (multiverse_server == NULL):
+
+  authenticate_standalone() checks ship_key against snis_server's in-memory
+  bridgelist[]:
+
+    - Existing ship: new_ship == 1 fails with
+      ADD_PLAYER_ERROR_SHIP_ALREADY_EXISTS.  new_ship == 0 selects LOGIN
+      and verifies client_proof against bridgelist[b].verifier.
+    - Unknown ship: if nbridges >= MAXCLIENTS, fails with
+      ADD_PLAYER_ERROR_TOO_MANY_BRIDGES.  Otherwise selects REGISTER (note:
+      unlike multiverse mode, standalone mode registers an unknown ship
+      even if new_ship == 0).
+
+  Verifiers live only in memory for the lifetime of snis_server.  Later
+  crew members joining the same ship authenticate against that verifier.
+
+Multiverse mode (multiverse_server != NULL):
+
+  authenticate_via_multiverse() proxies each SCRAM round over the shared
+  snis_server <-> snis_multiverse socket using a monotonic uint32_t req_id
+  and a waiter table mv_auth_waiters[MAX_PENDING_MV_REQUESTS] (64 slots,
+  MV_AUTH_TIMEOUT_SEC = 15s).  If the multiverse socket drops, all pending
+  waiters are aborted immediately.
+
+  snis_multiverse tracks in-flight handshakes in
+  pending_mv_auth[MAX_PENDING_MV_AUTH] (128 slots, 60-second TTL, purged on
+  expiry or when that snis_server disconnects):
+
+    Round 1 - SNISMV_OPCODE_AUTH_BEGIN (0x03) -> AUTH_CHALLENGE (0x04)
+      AUTH_BEGIN payload: req_id (u32), new_ship (u8),
+      verify_solarsystem (SNISMV_OPERAND_VERIFY_SOLARSYSTEM = 100 or
+      SNISMV_OPERAND_NOVERIFY_SOLARSYSTEM = 101), shipname[20],
+      ship_key[32], client_nonce[24].
+
+      handle_auth_begin() re-derives ship_key from shipname and rejects any
+      mismatch.  Unlike standalone mode, it strictly enforces new_ship:
+        - new_ship == 1, ship exists:      SHIP_ALREADY_EXISTS
+        - new_ship == 1, nbridges >= 1024: TOO_MANY_BRIDGES (MAX_BRIDGES)
+        - new_ship == 1, ship unknown:     REGISTER (fresh salt + nonce)
+        - new_ship == 0, ship unknown:     SHIP_DOES_NOT_EXIST
+        - new_ship == 0, ship exists:      LOGIN (stored salt + iterations)
+
+    Round 2 - SNISMV_OPCODE_AUTH_FINISH (0x05) -> AUTH_RESULT (0x0a)
+      AUTH_FINISH payload: req_id (u32), mode (u8), data1[32], data2[32].
+
+      handle_auth_finish() consumes the matching (ss, req_id) pending slot:
+        - REGISTER: inserts the new ship[] entry (initialized = 0),
+          immediately writes its .data file via save_bridge_info(), and
+          returns server_sig.
+        - LOGIN: verifies client_proof with snis_scram_verify_client_proof(),
+          performs the solar-system residency check (section 6), updates
+          ship[idx].starsystem_name and last_update_time, and returns
+          server_sig.
+
+  Post-login bridge state hydration:
+
+    When a returning ship logs in on an snis_server that does not yet have
+    it in bridgelist[], add_new_player() creates a local bridge slot with
+    state_loaded_from_multiverse = 0 (which suppresses the periodic 10s
+    update_multiverse() push so blank state cannot overwrite saved data).
+    service_connection() then sends SNISMV_OPCODE_REQUEST_BRIDGE_STATE
+    (0x0b) containing ship_key.
+
+    snis_multiverse responds with either:
+      - SNISMV_OPCODE_UPDATE_BRIDGE (0x02), plus cargo (0x08) and
+        passengers (0x09), if ship[idx].initialized == 1; or
+      - SNISMV_OPCODE_BRIDGE_STATE_EMPTY (0x0c) if never checkpointed yet.
+
+    Upon receiving either response, snis_server sets
+    state_loaded_from_multiverse = 1.  When unpacking UPDATE_BRIDGE, it
+    preserves the ship's local spawn / warp-gate (x, y, z) coordinates.
+
+
+6. Solar-System Residency, Redirects, and Warp-Gate Transit
+-----------------------------------------------------------
+
+On a successful multiverse LOGIN, handle_auth_finish() checks whether the
+client connected to a different star system than the ship's last recorded
+location.  It returns SNISMV_AUTH_RESULT_WRONG_SOLARSYSTEM (along with
+server_sig and resident_solarsystem) when ALL four conditions hold:
+
+  1. ship[idx].starsystem_name != ss->starsystem_name,
+  2. verify_solarsystem was set (client sent enforce_solarsystem != 0),
+  3. ship[idx].starsystem_name is non-empty, and
+  4. elapsed seconds since ship_last_activity_sec() < session_resume_limit
+     (default 2 days = 172,800s; adjustable via snis_multiverse -r <min>).
+
+Redirect handling in snis_client:
+
+  - First verifies server_sig in constant time so an unauthenticated server
+    cannot force a redirect.
+  - With --nolobby, displays the wrong-system error and disconnects.
+  - With ssgl_server, closes the socket, looks up resident_solarsystem in
+    the lobby list (refreshing up to 3 times), and reconnects using its
+    in-memory shipname and password.
+
+Warp-gate transit:
+
+  - snis_server sends OPCODE_SWITCH_SERVER (warpgate_number and target
+    location) to every client on the bridge.
+  - Each client sets enforce_solarsystem = 0, disconnects, looks up the
+    target snis_server via ssgl_server, and runs a normal SCRAM LOGIN with
+    new_ship = 0 and warpgate_number = <gate>.
+  - Because enforce_solarsystem is 0, snis_multiverse bypasses the
+    residency check, updates ship[idx].starsystem_name to the destination,
+    and sends the saved bridge state on REQUEST_BRIDGE_STATE.
+
+
+7. On-Disk Persistence (snis_multiverse)
+----------------------------------------
+
+Database root directory:
+
+  1. $SNIS_DB_DIR/snisdb-v2
+  2. $XDG_DATA_HOME/space-nerds-in-space/snisdb-v2
+  3. $HOME/.local/share/space-nerds-in-space/snisdb-v2
+  4. ./snisdb-v2
+
+Each ship is stored at a sharded path derived from its 64-hex ship_key:
+
+  <database_root>/<hex[0..3]>/<hex[4..7]>/<64-hex-ship_key>.data
+
+Writes are atomic: write <key>.update -> fsync() -> rename() to <key>.data
+-> fsync() the parent directory.
+
+File header lines (followed by key-value entity/bridge state):
+
+  starsystem:<name>
+  last-update-time:<unix-seconds>
+  initialized:<0|1>
+  auth-iterations:<uint32>
+  auth-salt:<32 hex chars>
+  auth-stored-key:<64 hex chars>
+  auth-server-key:<64 hex chars>
+
+New registrations are written immediately during AUTH_FINISH.  Subsequent
+updates pushed by snis_server (every ~10s) are checkpointed every 30s by
+snis_multiverse's main loop.  On startup, restore_data() skips files
+whose names are not valid 64-hex ship keys or whose headers lack valid
+SCRAM fields.
+
+
+8. Error Codes, Limits, and Security Notes
+------------------------------------------
+
+ADD_PLAYER_ERROR_* codes (snis_packet.h):
+
+  Code  Name                                    Cause
+  ----  --------------------------------------  ---------------------------
+  0x01  ADD_PLAYER_ERROR_SHIP_ALREADY_EXISTS    new_ship = 1 for known ship
+  0x02  ADD_PLAYER_ERROR_SHIP_DOES_NOT_EXIST    new_ship = 0 (multiverse)
+                                                for unknown ship
+  0x03  ADD_PLAYER_ERROR_TOO_MANY_BRIDGES       bridge or client limit hit
+  0x04  ADD_PLAYER_ERROR_FAILED_VERIFICATION    bad proof, mode mismatch,
+                                                key/timeout/MV failure
+  0x05  ADD_PLAYER_ERROR_WRONG_SOLARSYSTEM      ship active in another
+                                                star system within limit
+
+Key timeouts and limits:
+
+  Client handshake recv timeout       30s (snis_server)
+  MAX_PENDING_HANDSHAKES              64 concurrent client handshakes
+  Multiverse link auth recv timeout   15s (both sides)
+  MV_AUTH_TIMEOUT_SEC                 15s per relayed auth round
+  MAX_PENDING_MV_REQUESTS             64 waiter slots on snis_server
+  MAX_PENDING_MV_AUTH                 128 slots on snis_multiverse (60s TTL)
+  MAX_BRIDGES                         1024 ships on snis_multiverse
+  DEFAULT_SESSION_RESUME_LIMIT        172800s (2 days)
+  Network access default              local networks only unless
+                                      --allow-remote-networks is passed
+
+Security properties:
+
+  - Plaintext passwords never cross the wire and are never stored on disk.
+  - Per-handshake random nonces prevent replay of login proofs.
+  - Per-ship random 16-byte salts and 100,000 PBKDF2-HMAC-SHA-256 rounds
+    resist offline cracking of .data files.
+  - Mutual server_sig verification prevents spoofed servers from completing
+    login or forcing unauthenticated redirects.
+  - multiverse.key mutual HMAC-SHA-256 prevents unauthorized processes from
+    attaching to snis_multiverse as a star-system server.
+  - Proof and MAC comparisons use constant-time equality, and temporary
+    secrets are scrubbed with snis_scram_memzero().
+
+Known limitations:
+
+  - SNIS runs over plain TCP without TLS.  Post-login game traffic is
+    unencrypted, and offline password guessing is possible from any sniffed
+    login or stolen .data file (mitigated by per-ship 16-byte salts and
+    100,000 PBKDF2-HMAC-SHA-256 iterations).
+  - During initial ship registration (SNIS_AUTH_MODE_REGISTER), stored_key
+    and server_key are transmitted in the clear.  Although the plaintext
+    password is not revealed and stored_key alone cannot forge a
+    client_proof:
+      * Capturing server_key breaks server authentication immediately: an
+        eavesdropper can compute valid server_sig values to impersonate
+        snis_server or force authenticated WRONG_SOLARSYSTEM redirects.
+      * If that eavesdropper (or anyone who obtains the ship's .data file)
+        also observes or elicits a single later plain-TCP login, they can
+        compute ClientSignature = HMAC-SHA-256(stored_key, auth_hash) and
+        recover ClientKey = client_proof XOR ClientSignature, allowing
+        permanent login as that ship without cracking the password.
+  - Without TLS or a pre-shared secret, an active MITM during registration
+    can substitute their own verifier keys to hijack the new ship, or
+    downgrade iterations to SNIS_SCRAM_MIN_ITERATIONS (4096) to weaken
+    offline brute-force resistance.
+
+
+9. Source Reference
+-------------------
+
+  snis_scram.h, snis_scram.c   SHA-256, HMAC, PBKDF2, SCRAM, MV key/MAC
+  snis_packet.h                Wire structs, OPCODE_UPDATE_PLAYER, errors
+  snis_client.c                connect_to_gameserver_thread(), redirects,
+                               process_switch_server(), process_client_id
+  snis_server.c                service_connection(), standalone/MV auth,
+                               add_new_player(), connect_to_multiverse()
+  snis_multiverse.h, .c        SNISMV_OPCODE_AUTH_*, handle_auth_begin(),
+                               handle_auth_finish(), .data persistence
+  snis_server_tracker.c        ssgl_server discovery of SNIS / SNIS-MVERSE
+  ssgl/                        Super Simple Game Lobby directory server
