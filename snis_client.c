@@ -11052,6 +11052,17 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 	}
 	snis_scram_memzero(expected_server_sig, sizeof(expected_server_sig));
 
+	{
+		struct packed_buffer *stale;
+
+		pthread_mutex_lock(&to_server_queue_event_mutex);
+		stale = packed_buffer_queue_combine(&to_server_queue, &to_server_queue_mutex);
+		have_packets_for_server = 0;
+		pthread_mutex_unlock(&to_server_queue_event_mutex);
+		if (stale)
+			packed_buffer_free(stale);
+	}
+
 	done_with_lobby = 1;
 	displaymode = role_to_displaymode(role);
 	printf("Authenticated with server\n");
@@ -11066,8 +11077,6 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 			rc, strerror(rc), strerror(errno));
 	}
 	printf("started gameserver reader thread\n");
-
-	packed_buffer_queue_init(&to_server_queue);
 
 	printf("starting gameserver writer thread\n");
 	rc = create_thread(&write_to_gameserver_thread, gameserver_writer, NULL, "snisc-writer", 1);
@@ -30440,6 +30449,7 @@ int main(int argc, char *argv[])
 
 	setup_sound();
 	snis_opcode_def_init();
+	packed_buffer_queue_init(&to_server_queue);
 	memset(&main_screen_text, 0, sizeof(main_screen_text));
 	snis_object_pool_setup(&pool, MAXGAMEOBJS);
 	snis_object_pool_setup(&sparkpool, MAXSPARKS);
