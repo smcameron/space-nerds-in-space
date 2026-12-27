@@ -54,6 +54,14 @@ connected player ships anywhere.
 \fB\--lobby, -l lobbyserver\fR
 Specify the lobby server hostname, IPv4 address, or IPv6 address.
 .TP
+\fB\--multiverse-key-file path\fR
+Path to the shared secret cookie file (64 hex characters) used for mutual
+HMAC-SHA-256 authentication with snis_server instances.  If the file does
+not exist, snis_multiverse creates one automatically with mode 0600.  This
+option is also propagated to autowrangled snis_server child processes.
+Defaults to \fBmultiverse.key\fR in the same directory as \fBsnisdb-v2\fR.
+To rotate the key, delete the file and restart snis_multiverse.
+.TP
 \fB\-p port-number, --port port-number\fR
 Specify the port number to use for incoming connections from snis_server
 processes.  If a port is not specified, a port is randomly chosen from
@@ -92,6 +100,12 @@ Print the program's version number and exit.
 (Only if started via snis_launcher.) This file contains the stdout and
 stderr of snis_multiverse, Can be useful for debugging.  This file can
 be relocated via the SNIS_LOG_DIR environment variable.
+.TP
+\fB$HOME/.local/share/space-nerds-in-space/multiverse.key\fR
+Default shared secret key file used for mutual HMAC-SHA-256 authentication
+between snis_multiverse and snis_server (also honors \fBSNIS_DB_DIR\fR and
+\fBXDG_DATA_HOME\fR).  For cross-host setups, copy this file to each host
+running snis_server (with mode 0600).
 .TP
 \fB$SNIS_DB_DIR/snisdb-v2\fR,
 .TP

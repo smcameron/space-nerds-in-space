@@ -22,7 +22,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "snis_scram.h"
@@ -631,6 +633,154 @@ void snis_scram_server_signature(const char *shipname,
 	snis_scram_memzero(auth_hash, sizeof(auth_hash));
 }
 
+void snis_mv_default_key_path(char *out, size_t out_size)
+{
+	const char *env;
+
+	if (!out || out_size == 0)
+		return;
+	env = getenv("SNIS_DB_DIR");
+	if (env && env[0] != '\0') {
+		snprintf(out, out_size, "%s/%s", env, SNIS_MV_KEY_FILENAME);
+		return;
+	}
+	env = getenv("XDG_DATA_HOME");
+	if (env && env[0] == '/') {
+		snprintf(out, out_size, "%s/space-nerds-in-space/%s",
+			env, SNIS_MV_KEY_FILENAME);
+		return;
+	}
+	env = getenv("HOME");
+	if (env && env[0] != '\0') {
+		snprintf(out, out_size, "%s/.local/share/space-nerds-in-space/%s",
+			env, SNIS_MV_KEY_FILENAME);
+		return;
+	}
+	snprintf(out, out_size, "./%s", SNIS_MV_KEY_FILENAME);
+}
+
+int snis_mv_load_key_file(const char *path, uint8_t key[SNIS_MV_KEY_LEN])
+{
+	struct stat st;
+	char buf[256];
+	size_t total = 0;
+	ssize_t n;
+	int fd, rc = -1;
+
+	if (!path || !key)
+		return -1;
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return -1;
+	if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+		close(fd);
+		return -1;
+	}
+	if ((st.st_mode & 0077) != 0)
+		fprintf(stderr,
+			"WARNING: multiverse key file '%s' has permissions %04o; recommend chmod 0600\n",
+			path, (unsigned int) (st.st_mode & 0777));
+
+	while (total < sizeof(buf) - 1) {
+		n = read(fd, buf + total, sizeof(buf) - 1 - total);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			goto out;
+		}
+		if (n == 0)
+			break;
+		total += (size_t) n;
+	}
+	buf[total] = '\0';
+	while (total > 0 &&
+	       (buf[total - 1] == '\n' || buf[total - 1] == '\r' ||
+		buf[total - 1] == ' ' || buf[total - 1] == '\t')) {
+		buf[--total] = '\0';
+	}
+	if (snis_scram_parse_hex(buf, key, SNIS_MV_KEY_LEN) == 0)
+		rc = 0;
+out:
+	close(fd);
+	snis_scram_memzero(buf, sizeof(buf));
+	if (rc != 0)
+		snis_scram_memzero(key, SNIS_MV_KEY_LEN);
+	return rc;
+}
+
+int snis_mv_load_or_create_key_file(const char *path, uint8_t key[SNIS_MV_KEY_LEN])
+{
+	char hex[SNIS_MV_KEY_LEN * 2 + 2];
+	size_t off = 0, len;
+	ssize_t n;
+	int fd;
+
+	if (!path || !key)
+		return -1;
+	fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	if (fd < 0) {
+		if (errno == EEXIST)
+			return snis_mv_load_key_file(path, key);
+		fprintf(stderr, "Cannot create multiverse key file '%s': %s\n",
+			path, strerror(errno));
+		return -1;
+	}
+	if (snis_scram_random_bytes(key, SNIS_MV_KEY_LEN) != 0) {
+		close(fd);
+		unlink(path);
+		snis_scram_memzero(key, SNIS_MV_KEY_LEN);
+		return -1;
+	}
+	snis_scram_format_hex(key, SNIS_MV_KEY_LEN, hex, sizeof(hex));
+	len = SNIS_MV_KEY_LEN * 2;
+	hex[len++] = '\n';
+	hex[len] = '\0';
+	while (off < len) {
+		n = write(fd, hex + off, len - off);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			goto fail;
+		}
+		off += (size_t) n;
+	}
+	if (fsync(fd) != 0)
+		goto fail;
+	close(fd);
+	snis_scram_memzero(hex, sizeof(hex));
+	fprintf(stderr, "Generated new multiverse key at %s\n", path);
+	return 0;
+
+fail:
+	close(fd);
+	unlink(path);
+	snis_scram_memzero(hex, sizeof(hex));
+	snis_scram_memzero(key, SNIS_MV_KEY_LEN);
+	return -1;
+}
+
+void snis_mv_compute_auth_mac(const uint8_t key[SNIS_MV_KEY_LEN],
+				const char *role_label,
+				const char *starsystem_buf, size_t starsystem_len,
+				const uint8_t mv_nonce[SNIS_MV_NONCE_LEN],
+				const uint8_t srv_nonce[SNIS_MV_NONCE_LEN],
+				uint8_t out_mac[SNIS_MV_MAC_LEN])
+{
+	struct snis_sha256_ctx ctx;
+	uint8_t transcript[SNIS_SCRAM_HASH_LEN];
+
+	snis_sha256_init(&ctx);
+	snis_sha256_update(&ctx, (const uint8_t *) "snis-mv-auth-v1:", 16);
+	snis_sha256_update(&ctx, (const uint8_t *) role_label, strlen(role_label) + 1);
+	if (starsystem_len > 0)
+		snis_sha256_update(&ctx, (const uint8_t *) starsystem_buf, starsystem_len);
+	snis_sha256_update(&ctx, mv_nonce, SNIS_MV_NONCE_LEN);
+	snis_sha256_update(&ctx, srv_nonce, SNIS_MV_NONCE_LEN);
+	snis_sha256_final(&ctx, transcript);
+	snis_hmac_sha256(key, SNIS_MV_KEY_LEN, transcript, sizeof(transcript), out_mac);
+	snis_scram_memzero(transcript, sizeof(transcript));
+}
+
 #ifdef TEST_SNIS_SCRAM
 
 static int check_hex(const char *label, const uint8_t *actual, size_t len, const char *expected_hex)
@@ -914,6 +1064,106 @@ static int test_scram_roundtrip(void)
 	return fail;
 }
 
+static int test_mv_key_and_mac(void)
+{
+	char dir_tmpl[] = "/tmp/test_mv_key_XXXXXX";
+	char key_path[128];
+	char bad_path[128];
+	char sys1[20], sys2[20];
+	uint8_t k1[SNIS_MV_KEY_LEN], k2[SNIS_MV_KEY_LEN], k3[SNIS_MV_KEY_LEN];
+	uint8_t n1[SNIS_MV_NONCE_LEN], n2[SNIS_MV_NONCE_LEN];
+	uint8_t m_srv[SNIS_MV_MAC_LEN], m_srv2[SNIS_MV_MAC_LEN];
+	uint8_t m_mv[SNIS_MV_MAC_LEN], m_other[SNIS_MV_MAC_LEN];
+	struct stat st;
+	int fd, fail = 0;
+
+	if (!mkdtemp(dir_tmpl)) {
+		fprintf(stderr, "FAIL: mkdtemp failed\n");
+		return 1;
+	}
+	snprintf(key_path, sizeof(key_path), "%s/multiverse.key", dir_tmpl);
+	snprintf(bad_path, sizeof(bad_path), "%s/bad.key", dir_tmpl);
+
+	if (snis_mv_load_key_file(key_path, k1) == 0) {
+		fprintf(stderr, "FAIL: load_key_file succeeded on missing file\n");
+		fail = 1;
+	}
+	if (snis_mv_load_or_create_key_file(key_path, k1) != 0) {
+		fprintf(stderr, "FAIL: load_or_create failed to create key\n");
+		fail = 1;
+		goto out;
+	}
+	if (stat(key_path, &st) != 0 || (st.st_mode & 0777) != 0600) {
+		fprintf(stderr, "FAIL: created key file mode is %04o, expected 0600\n",
+			(unsigned int) (st.st_mode & 0777));
+		fail = 1;
+	}
+	if (snis_mv_load_or_create_key_file(key_path, k2) != 0 ||
+	    !snis_scram_consttime_eq(k1, k2, sizeof(k1))) {
+		fprintf(stderr, "FAIL: second load_or_create did not return same key\n");
+		fail = 1;
+	}
+	fd = open(bad_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd >= 0) {
+		static const char bad[] = "0123abcd\n";
+		ssize_t nw = write(fd, bad, sizeof(bad) - 1);
+
+		close(fd);
+		if (nw != (ssize_t) (sizeof(bad) - 1)) {
+			fprintf(stderr, "FAIL: short write to bad key file\n");
+			fail = 1;
+		}
+		if (snis_mv_load_key_file(bad_path, k3) == 0) {
+			fprintf(stderr, "FAIL: load_key_file accepted short hex key\n");
+			fail = 1;
+		}
+		unlink(bad_path);
+	} else {
+		fail = 1;
+	}
+
+	memset(sys1, 0, sizeof(sys1));
+	memset(sys2, 0, sizeof(sys2));
+	snprintf(sys1, sizeof(sys1), "default");
+	snprintf(sys2, sizeof(sys2), "karado");
+	memset(n1, 0x11, sizeof(n1));
+	memset(n2, 0x22, sizeof(n2));
+	memset(k3, 0x33, sizeof(k3));
+
+	snis_mv_compute_auth_mac(k1, "server", sys1, sizeof(sys1), n1, n2, m_srv);
+	snis_mv_compute_auth_mac(k1, "server", sys1, sizeof(sys1), n1, n2, m_srv2);
+	snis_mv_compute_auth_mac(k1, "multiverse", sys1, sizeof(sys1), n1, n2, m_mv);
+	if (!snis_scram_consttime_eq(m_srv, m_srv2, sizeof(m_srv))) {
+		fprintf(stderr, "FAIL: mv_compute_auth_mac not deterministic\n");
+		fail = 1;
+	}
+	if (snis_scram_consttime_eq(m_srv, m_mv, sizeof(m_srv))) {
+		fprintf(stderr, "FAIL: mv_compute_auth_mac lacks role separation\n");
+		fail = 1;
+	}
+	snis_mv_compute_auth_mac(k1, "server", sys2, sizeof(sys2), n1, n2, m_other);
+	if (snis_scram_consttime_eq(m_srv, m_other, sizeof(m_srv))) {
+		fprintf(stderr, "FAIL: mv_compute_auth_mac ignores starsystem\n");
+		fail = 1;
+	}
+	snis_mv_compute_auth_mac(k3, "server", sys1, sizeof(sys1), n1, n2, m_other);
+	if (snis_scram_consttime_eq(m_srv, m_other, sizeof(m_srv))) {
+		fprintf(stderr, "FAIL: mv_compute_auth_mac ignores key\n");
+		fail = 1;
+	}
+	n2[0] ^= 0x01;
+	snis_mv_compute_auth_mac(k1, "server", sys1, sizeof(sys1), n1, n2, m_other);
+	if (snis_scram_consttime_eq(m_srv, m_other, sizeof(m_srv))) {
+		fprintf(stderr, "FAIL: mv_compute_auth_mac ignores nonce\n");
+		fail = 1;
+	}
+
+out:
+	unlink(key_path);
+	rmdir(dir_tmpl);
+	return fail;
+}
+
 int main(void)
 {
 	int fail = 0;
@@ -922,6 +1172,7 @@ int main(void)
 	fail |= test_hmac_vectors();
 	fail |= test_pbkdf2_vectors();
 	fail |= test_scram_roundtrip();
+	fail |= test_mv_key_and_mac();
 
 	if (fail) {
 		fprintf(stderr, "test-scram: FAIL\n");

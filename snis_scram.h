@@ -306,4 +306,43 @@ void snis_scram_server_signature(const char *shipname,
 					const uint8_t server_nonce[SNIS_SCRAM_NONCE_LEN],
 					uint8_t server_sig[SNIS_SCRAM_HASH_LEN]);
 
+/* Shared-key mutual HMAC-SHA-256 authentication for snis_server <-> snis_multiverse. */
+#define SNIS_MV_KEY_LEN 32
+#define SNIS_MV_NONCE_LEN SNIS_SCRAM_NONCE_LEN
+#define SNIS_MV_MAC_LEN SNIS_SCRAM_HASH_LEN
+#define SNIS_MV_KEY_FILENAME "multiverse.key"
+
+/*
+ * Resolve the default multiverse.key path into out:
+ * $SNIS_DB_DIR/multiverse.key, else $XDG_DATA_HOME/space-nerds-in-space/multiverse.key,
+ * else $HOME/.local/share/space-nerds-in-space/multiverse.key, else ./multiverse.key.
+ */
+void snis_mv_default_key_path(char *out, size_t out_size);
+
+/*
+ * Load a 64-hex-character shared key from path into key.
+ * Logs a warning if group/other permissions are set on the file.
+ * Returns 0 on success, or -1 on error (scrubbing key on failure).
+ */
+int snis_mv_load_key_file(const char *path, uint8_t key[SNIS_MV_KEY_LEN]);
+
+/*
+ * Load an existing multiverse key file at path, or atomically create a new
+ * random key file with mode 0600 if it does not yet exist.
+ * Returns 0 on success, or -1 on error (scrubbing key on failure).
+ */
+int snis_mv_load_or_create_key_file(const char *path, uint8_t key[SNIS_MV_KEY_LEN]);
+
+/*
+ * Compute an HMAC-SHA-256 authentication tag over the domain-separated
+ * transcript SHA-256("snis-mv-auth-v1:" || role_label || '\0' ||
+ * starsystem_buf[0..starsystem_len-1] || mv_nonce || srv_nonce).
+ */
+void snis_mv_compute_auth_mac(const uint8_t key[SNIS_MV_KEY_LEN],
+				const char *role_label,
+				const char *starsystem_buf, size_t starsystem_len,
+				const uint8_t mv_nonce[SNIS_MV_NONCE_LEN],
+				const uint8_t srv_nonce[SNIS_MV_NONCE_LEN],
+				uint8_t out_mac[SNIS_MV_MAC_LEN]);
+
 #endif

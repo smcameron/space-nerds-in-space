@@ -113,6 +113,9 @@ static int allow_remote_networks = 0;
 static struct ssgl_ipaddr bind_addr; /* family == SSGL_AF_NONE -> all interfaces */
 static uint32_t bind_scope_id = 0;
 static char bind_arg_str[INET6_ADDRSTRLEN + IF_NAMESIZE + 4] = "";
+static uint8_t multiverse_key[SNIS_MV_KEY_LEN];
+static char multiverse_key_file[PATH_MAX] = { 0 };
+static int multiverse_key_file_explicit = 0;
 
 #define MAX_BRIDGES 1024
 #define MAX_CONNECTIONS 100
@@ -638,6 +641,7 @@ static void usage(void)
 	fprintf(stderr, "usage: snis_multiverse [--autowrangle] [ -b|--bind ip|iface ]\n");
 	fprintf(stderr, "          -l lobbyserver -n servernick -L location\n");
 	fprintf(stderr, "          [ --exempt snis-server-location] [ -r resume-limit-minutes ]\n");
+	fprintf(stderr, "          [ --multiverse-key-file path ]\n");
 	fprintf(stderr, "       snis_multiverse --acknowledgments\n");
 	exit(1);
 }
@@ -1671,6 +1675,58 @@ static void *starsystem_write_thread(void /* struct starsystem_info */ *system)
 	return NULL;
 }
 
+static void set_socket_recv_timeout(int sock, int seconds)
+{
+	struct timeval tv;
+
+	tv.tv_sec = seconds;
+	tv.tv_usec = 0;
+	(void) setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+}
+
+static int authenticate_snis_server(int connection, const char *starsystem_name)
+{
+	uint8_t mv_nonce[SNIS_MV_NONCE_LEN];
+	uint8_t srv_nonce[SNIS_MV_NONCE_LEN];
+	uint8_t srv_mac[SNIS_MV_MAC_LEN];
+	uint8_t expected_srv_mac[SNIS_MV_MAC_LEN];
+	uint8_t mv_mac[SNIS_MV_MAC_LEN];
+	int rc = -1;
+
+	if (snis_scram_random_bytes(mv_nonce, sizeof(mv_nonce)) != 0)
+		goto out;
+	if (snis_writesocket(connection, mv_nonce, sizeof(mv_nonce)) != 0)
+		goto out;
+	if (snis_readsocket(connection, srv_nonce, sizeof(srv_nonce)) != 0)
+		goto out;
+	if (snis_readsocket(connection, srv_mac, sizeof(srv_mac)) != 0)
+		goto out;
+
+	snis_mv_compute_auth_mac(multiverse_key, "server",
+				starsystem_name, SSGL_LOCATIONSIZE,
+				mv_nonce, srv_nonce, expected_srv_mac);
+	if (!snis_scram_consttime_eq(srv_mac, expected_srv_mac, SNIS_MV_MAC_LEN)) {
+		log_client_info(SNIS_ERROR, connection,
+				"snis_multiverse: server HMAC authentication failed\n");
+		fprintf(stderr, "snis_multiverse: server HMAC authentication failed for '%s'\n",
+			starsystem_name);
+		goto out;
+	}
+
+	snis_mv_compute_auth_mac(multiverse_key, "multiverse",
+				starsystem_name, SSGL_LOCATIONSIZE,
+				mv_nonce, srv_nonce, mv_mac);
+	if (snis_writesocket(connection, mv_mac, sizeof(mv_mac)) != 0)
+		goto out;
+	rc = 0;
+
+out:
+	snis_scram_memzero(srv_mac, sizeof(srv_mac));
+	snis_scram_memzero(expected_srv_mac, sizeof(expected_srv_mac));
+	snis_scram_memzero(mv_mac, sizeof(mv_mac));
+	return rc;
+}
+
 /* Creates a thread for each incoming connection... */
 static void service_connection(int connection)
 {
@@ -1691,6 +1747,8 @@ static void service_connection(int connection)
 	if (i < 0)
 		snis_log(SNIS_ERROR, "snis_multiverse: setsockopt(IPTOS_LOWDELAY) failed: %s.\n", strerror(errno));
 
+	set_socket_recv_timeout(connection, 15);
+
 	if (verify_client_protocol(connection)) {
 		log_client_info(SNIS_ERROR, connection, "snis_multiverse: disconnected, protocol violation\n");
 		close(connection);
@@ -1707,6 +1765,14 @@ static void service_connection(int connection)
 		fprintf(stderr, "snis_multiverse, client verification failed.\n");
 		return;
 	}
+
+	if (authenticate_snis_server(connection, starsystem_name) != 0) {
+		log_client_info(SNIS_ERROR, connection,
+			"snis_multiverse: disconnected, authentication failed\n");
+		close(connection);
+		return;
+	}
+	set_socket_recv_timeout(connection, 0);
 
 	pthread_mutex_lock(&service_mutex);
 
@@ -2112,6 +2178,7 @@ static void acknowledgments(void)
 #define OPT_ACKNOWLEDGMENTS 1000
 #define OPT_ALLOW_REMOTE_NETWORKS 1001
 #define OPT_SNIS_SERVER_PORT_RANGE 1002
+#define OPT_MULTIVERSE_KEY_FILE 1003
 static struct option long_options[] = {
 	{ "acknowledgments", no_argument, NULL, OPT_ACKNOWLEDGMENTS },
 	{ "acknowledgements", no_argument, NULL, OPT_ACKNOWLEDGMENTS },
@@ -2125,6 +2192,7 @@ static struct option long_options[] = {
 	{ "allow-remote-networks", no_argument, NULL, OPT_ALLOW_REMOTE_NETWORKS },
 	{ "port", required_argument, NULL, 'p' },
 	{ "snis-server-portrange", required_argument, NULL, OPT_SNIS_SERVER_PORT_RANGE },
+	{ "multiverse-key-file", required_argument, NULL, OPT_MULTIVERSE_KEY_FILE },
 	{ "resume-limit", required_argument, NULL, 'r' },
 	{ 0, 0, 0, 0 },
 };
@@ -2250,6 +2318,10 @@ static void parse_options(int argc, char *argv[], char **lobby_name, char **nick
 			snis_server_port_min = v;
 			snis_server_port_max = v2;
 			break;
+		case OPT_MULTIVERSE_KEY_FILE:
+			strlcpy(multiverse_key_file, optarg, sizeof(multiverse_key_file));
+			multiverse_key_file_explicit = 1;
+			break;
 		default:
 			usage(); /* no return */
 			break;
@@ -2282,14 +2354,40 @@ static int snis_server_lockfile_exists(char *starsystem_name)
 	return 1;
 }
 
+static void shell_quote_single(const char *src, char *dst, size_t dst_size)
+{
+	size_t i = 0;
+
+	if (dst_size == 0)
+		return;
+	if (i + 1 < dst_size)
+		dst[i++] = '\'';
+	for (; *src != '\0' && i + 1 < dst_size; src++) {
+		if (*src == '\'') {
+			if (i + 4 >= dst_size)
+				break;
+			dst[i++] = '\'';
+			dst[i++] = '\\';
+			dst[i++] = '\'';
+			dst[i++] = '\'';
+		} else {
+			dst[i++] = *src;
+		}
+	}
+	if (i + 1 < dst_size)
+		dst[i++] = '\'';
+	dst[i] = '\0';
+}
+
 static void start_snis_server(char *starsystem_name)
 {
-	char cmd[PATH_MAX];
+	char cmd[PATH_MAX * 2];
 	char *bindir;
 	char snis_server_location[PATH_MAX];
 	char upper_snis_server_location[PATH_MAX];
 	char snis_server_port_range[100];
 	char snis_server_bind_opt[160] = "";
+	char snis_server_key_opt[PATH_MAX + 64] = "";
 	int rc;
 	char *snis_log_dir = getenv("SNIS_LOG_DIR");
 	if (!snis_log_dir)
@@ -2304,12 +2402,21 @@ static void start_snis_server(char *starsystem_name)
 	if (bind_addr.family != SSGL_AF_NONE)
 		snprintf(snis_server_bind_opt, sizeof(snis_server_bind_opt), "--bind %s",
 			bind_arg_str);
+	if (multiverse_key_file_explicit) {
+		char quoted_key[PATH_MAX + 32];
+
+		shell_quote_single(multiverse_key_file, quoted_key, sizeof(quoted_key));
+		snprintf(snis_server_key_opt, sizeof(snis_server_key_opt),
+			"--multiverse-key-file %s", quoted_key);
+	}
 	snprintf(cmd, sizeof(cmd) - 1,
-			"%s/snis_server -l %s -L %s -m %s -s %s %s %s %s > %s/snis_server.%s.log 2>&1 &", bindir,
+			"%s/snis_server -l %s -L %s -m %s -s %s %s %s %s %s > %s/snis_server.%s.log 2>&1 &",
+			bindir,
 			lobby, upper_snis_server_location, location, snis_server_location,
 			allow_remote_networks ? "--allow-remote-networks" : "",
 			snis_server_port_min > -1 ? snis_server_port_range : "",
 			snis_server_bind_opt,
+			snis_server_key_opt,
 			snis_log_dir, starsystem_name);
 
 	fprintf(stderr, "snis_multiverse: STARTING SNIS SERVER for %s\n", starsystem_name);
@@ -2891,6 +2998,13 @@ int main(int argc, char *argv[])
 	open_log_file();
 	printf("SNIS multiverse server\n");
 	create_database_root_or_die(database_root);
+	if (!multiverse_key_file_explicit)
+		snis_mv_default_key_path(multiverse_key_file, sizeof(multiverse_key_file));
+	if (snis_mv_load_or_create_key_file(multiverse_key_file, multiverse_key) != 0) {
+		fprintf(stderr, "snis_multiverse: failed to load or create multiverse key '%s'\n",
+			multiverse_key_file);
+		return -1;
+	}
 	if (restore_data()) {
 		fprintf(stderr, "Failed to restore data from checkpoint database\n");
 		return -1;

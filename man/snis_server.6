@@ -85,6 +85,15 @@ will monitor the lobby looking for entries with game type of 'SNIS-MVERSE'
 (i.e. for instances of snis_multiverse) and with the location field set to
 the value specified by the --multiverse option.
 .TP
+\fB\--multiverse-key-file path\fR
+Path to the shared secret cookie file (\fBmultiverse.key\fR, 64 hex
+characters) used for mutual HMAC-SHA-256 authentication with
+snis_multiverse.  Defaults to \fB$SNIS_DB_DIR/multiverse.key\fR, else
+\fB$XDG_DATA_HOME/space-nerds-in-space/multiverse.key\fR, else
+\fB$HOME/.local/share/space-nerds-in-space/multiverse.key\fR, else
+\fB./multiverse.key\fR.  For cross-host setups, copy this file from the
+snis_multiverse host with mode 0600.
+.TP
 \fB\-n nickname, --servernick nickname\fR
 Specifies a nickname for this snis_server instance.  This name will be
 transmitted to ssgl_server, and be visible in snis_client in the lobby,
@@ -139,6 +148,9 @@ the demon screen to execute Z/A.LUA.
 .PP
 /tmp/snis-console.* -- UNIX domain datagram sockets for communication
 with snis-console
+.PP
+\fBmultiverse.key\fR -- shared secret cookie file for mutual HMAC-SHA-256
+authentication with snis_multiverse (see \fB--multiverse-key-file\fR).
 .PP
 .SH ENVIRONMENT VARIABLES
 .PP

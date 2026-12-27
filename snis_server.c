@@ -30457,7 +30457,8 @@ static void usage(void)
 {
 	fprintf(stderr, "snis_server: usage:\n");
 	fprintf(stderr, "snis_server -l lobbyhost -L location \\\n"
-			"          [ -b|--bind ip|iface ] [ -m multiverse-location ] [ -n servernick ]\n");
+			"          [ -b|--bind ip|iface ] [ -m multiverse-location ] [ -n servernick ]\n"
+			"          [ --multiverse-key-file path ]\n");
 	fprintf(stderr, "snis_server --acknowledgments\n");
 	fprintf(stderr, "For example: snis_server -l lobbyserver -g 'steves game' -n zuul -L Houston\n");
 	exit(0);
@@ -34684,6 +34685,7 @@ static void init_natural_language_system(void)
 #define OPT_ACKNOWLEDGMENTS 1000
 #define OPT_ALLOW_REMOTE_NETWORKS 1001
 #define OPT_NO_LOBBY 1002
+#define OPT_MULTIVERSE_KEY_FILE 1003
 static struct option long_options[] = {
 	{ "acknowledgments", no_argument, NULL, OPT_ACKNOWLEDGMENTS },
 	{ "acknowledgements", no_argument, NULL, OPT_ACKNOWLEDGMENTS },
@@ -34694,6 +34696,7 @@ static struct option long_options[] = {
 	{ "servernick", required_argument, NULL, 'n' },
 	{ "location", required_argument, NULL, 'L' },
 	{ "multiverse", required_argument, NULL, 'm' },
+	{ "multiverse-key-file", required_argument, NULL, OPT_MULTIVERSE_KEY_FILE },
 	{ "solarsystem", required_argument, NULL, 's' },
 	{ "version", no_argument, NULL, 'v' },
 	{ "trap-nans", no_argument, NULL, 't' },
@@ -34713,6 +34716,8 @@ static char *lobbyhost = NULL;
 static char *lobby_location = NULL;
 static char *lobby_servernick = NULL;
 static char snis_server_lockfile[PATH_MAX] = { 0 };
+static char multiverse_key_file[PATH_MAX] = { 0 };
+static int multiverse_key_file_explicit = 0;
 
 static void cleanup_lockfile(void)
 {
@@ -34853,6 +34858,10 @@ static void process_options(int argc, char *argv[])
 			break;
 		case OPT_NO_LOBBY:
 			no_lobby = 1;
+			break;
+		case OPT_MULTIVERSE_KEY_FILE:
+			strlcpy(multiverse_key_file, optarg, sizeof(multiverse_key_file));
+			multiverse_key_file_explicit = 1;
 			break;
 		case 'p':
 			rc = sscanf(optarg, "%d", &v);
@@ -35630,9 +35639,33 @@ static void connect_to_multiverse(struct multiverse_server_info *msi,
 	char portstr[50];
 	char errmsg[256];
 	char ip_str[INET6_ADDRSTRLEN];
+	char key_path[PATH_MAX];
+	uint8_t mv_key[SNIS_MV_KEY_LEN];
+	uint8_t mv_nonce[SNIS_MV_NONCE_LEN];
+	uint8_t srv_nonce[SNIS_MV_NONCE_LEN];
+	uint8_t srv_mac[SNIS_MV_MAC_LEN];
+	uint8_t mv_mac[SNIS_MV_MAC_LEN];
+	uint8_t expected_mv_mac[SNIS_MV_MAC_LEN];
 
 	assert(msi);
 	assert(gs);
+
+	memset(mv_key, 0, sizeof(mv_key));
+	memset(srv_mac, 0, sizeof(srv_mac));
+	memset(mv_mac, 0, sizeof(mv_mac));
+	memset(expected_mv_mac, 0, sizeof(expected_mv_mac));
+
+	if (multiverse_key_file_explicit)
+		strlcpy(key_path, multiverse_key_file, sizeof(key_path));
+	else
+		snis_mv_default_key_path(key_path, sizeof(key_path));
+	if (snis_mv_load_key_file(key_path, mv_key) != 0) {
+		fprintf(stderr,
+			"%s: cannot load multiverse key file '%s' "
+			"(copy multiverse.key from snis_multiverse or pass --multiverse-key-file)\n",
+			logprefix(), key_path);
+		goto error;
+	}
 
 	port = ntohs(gs->port);
 	snprintf(portstr, sizeof(portstr), "%u", (unsigned int) port);
@@ -35673,6 +35706,7 @@ static void connect_to_multiverse(struct multiverse_server_info *msi,
 			logprefix(), errmsg);
 		goto error;
 	}
+	set_socket_recv_timeout(sock, 15);
 	const int len = sizeof(SNIS_MULTIVERSE_VERSION) - 1;
 	if (multiverse_debug)
 		fprintf(stderr, "%s: writing SNIS_MULTIVERSE_VERSION (len = %d)\n",
@@ -35719,6 +35753,41 @@ static void connect_to_multiverse(struct multiverse_server_info *msi,
 			logprefix());
 		goto error;
 	}
+	if (snis_readsocket(sock, mv_nonce, sizeof(mv_nonce)) != 0) {
+		fprintf(stderr, "%s: failed to read auth nonce from snis_multiverse\n",
+			logprefix());
+		goto error;
+	}
+	if (snis_scram_random_bytes(srv_nonce, sizeof(srv_nonce)) != 0) {
+		fprintf(stderr, "%s: failed to generate auth nonce for snis_multiverse\n",
+			logprefix());
+		goto error;
+	}
+	snis_mv_compute_auth_mac(mv_key, "server", starsystem_name, SSGL_LOCATIONSIZE,
+				mv_nonce, srv_nonce, srv_mac);
+	snis_mv_compute_auth_mac(mv_key, "multiverse", starsystem_name, SSGL_LOCATIONSIZE,
+				mv_nonce, srv_nonce, expected_mv_mac);
+	if (snis_writesocket(sock, srv_nonce, sizeof(srv_nonce)) != 0 ||
+	    snis_writesocket(sock, srv_mac, sizeof(srv_mac)) != 0) {
+		fprintf(stderr, "%s: failed to send auth response to snis_multiverse\n",
+			logprefix());
+		goto error;
+	}
+	if (snis_readsocket(sock, mv_mac, sizeof(mv_mac)) != 0) {
+		fprintf(stderr,
+			"%s: failed to read auth MAC from snis_multiverse (check multiverse.key matches)\n",
+			logprefix());
+		goto error;
+	}
+	if (!snis_scram_consttime_eq(mv_mac, expected_mv_mac, SNIS_MV_MAC_LEN)) {
+		fprintf(stderr, "%s: multiverse HMAC authentication failed\n", logprefix());
+		goto error;
+	}
+	set_socket_recv_timeout(sock, 0);
+	snis_scram_memzero(mv_key, sizeof(mv_key));
+	snis_scram_memzero(srv_mac, sizeof(srv_mac));
+	snis_scram_memzero(mv_mac, sizeof(mv_mac));
+	snis_scram_memzero(expected_mv_mac, sizeof(expected_mv_mac));
 	if (multiverse_debug) {
 		fprintf(stderr, "%s: write starsystem name %s to multiverse\n", logprefix(), starsystem_name);
 		if (connected_addr.family != SSGL_AF_NONE) {
@@ -35776,6 +35845,10 @@ static void connect_to_multiverse(struct multiverse_server_info *msi,
 	return;
 
 error:
+	snis_scram_memzero(mv_key, sizeof(mv_key));
+	snis_scram_memzero(srv_mac, sizeof(srv_mac));
+	snis_scram_memzero(mv_mac, sizeof(mv_mac));
+	snis_scram_memzero(expected_mv_mac, sizeof(expected_mv_mac));
 	if (sock >= 0) {
 		shutdown(sock, SHUT_RDWR);
 		close(sock);
