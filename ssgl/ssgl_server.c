@@ -888,7 +888,10 @@ static int create_listener_socket(unsigned short tcp_port)
 					&v6only, sizeof(v6only));
 		}
 		if (bind(fd, (struct sockaddr *) &ss, sslen) < 0) {
+			int saved_errno = errno;
+
 			close(fd);
+			errno = saved_errno;
 			return -1;
 		}
 		return fd;
@@ -908,6 +911,13 @@ static int create_listener_socket(unsigned short tcp_port)
 		sin6.sin6_port = tcp_port;
 		if (bind(fd, (struct sockaddr *) &sin6, sizeof(sin6)) == 0)
 			return fd;
+		if (errno == EADDRINUSE) {
+			int saved_errno = errno;
+
+			close(fd);
+			errno = saved_errno;
+			return -1;
+		}
 		close(fd);
 	}
 
@@ -923,7 +933,10 @@ static int create_listener_socket(unsigned short tcp_port)
 		sin.sin_addr.s_addr = INADDR_ANY;
 		sin.sin_port = tcp_port;
 		if (bind(fd, (struct sockaddr *) &sin, sizeof(sin)) < 0) {
+			int saved_errno = errno;
+
 			close(fd);
+			errno = saved_errno;
 			return -1;
 		}
 	}
@@ -985,9 +998,6 @@ int main(int argc, char *argv[])
 	ports.tcp_port = ssgl_get_gamelobby_port("tcp");
 	ports.udp_port = ssgl_get_gamelobby_port("udp");
 
-	start_game_server_expiration_thread();
-	start_broadcast_lobby_info_thread(&ports);
-
 	rendezvous = create_listener_socket(ports.tcp_port);
 	if (rendezvous < 0) {
 		ssgl_log(SSGL_ERROR, "bind() failed: %s\n", strerror(errno));
@@ -1001,6 +1011,9 @@ int main(int argc, char *argv[])
 		ssgl_log(SSGL_ERROR, "listen() failed: %s\n", strerror(errno));
 		ssgl_exit("listen failed.", 1);
 	}
+
+	start_game_server_expiration_thread();
+	start_broadcast_lobby_info_thread(&ports);
 
 	while (1) {
 		remote_addr_len = sizeof(remote_addr);
