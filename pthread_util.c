@@ -21,6 +21,7 @@
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <pthread.h>
 #include <string.h>
 
@@ -28,10 +29,10 @@
 #include "snis_profile.h"
 
 struct pthread_setname_trampoline_args {
-	const char *thread_name;
+	int has_name;
+	char thread_name[16];
 	void *(*thread_start) (void *);
 	void *thread_args;
-	pthread_t *thread;
 };
 
 /* On MacOS X we can only set a threads name from inside that thread.
@@ -41,40 +42,38 @@ struct pthread_setname_trampoline_args {
 void *pthread_setname_trampoline(void *args)
 {
 	struct pthread_setname_trampoline_args *t_args = args;
-	void *rc;
+	void *(*start_routine)(void *) = t_args->thread_start;
+	void *thread_args = t_args->thread_args;
 
-	if (t_args->thread_name) {
+	if (t_args->has_name) {
 		PROFILE_SET_THREAD_NAME(t_args->thread_name);
 #ifdef __APPLE__
 		pthread_setname_np(t_args->thread_name);
 #else
 #if defined(_GNU_SOURCE) && !defined(__EMSCRIPTEN__)
-		pthread_setname_np(*t_args->thread, t_args->thread_name);
+		pthread_setname_np(pthread_self(), t_args->thread_name);
 #endif
 #endif
 	}
-	rc = t_args->thread_start(t_args->thread_args);
-	free(args);
-	return rc;
+	free(t_args);
+	return start_routine(thread_args);
 }
 
 int create_thread(pthread_t *thread,  void *(*start_routine) (void *), void *arg, char *name, int detached)
 {
 	int rc;
 	pthread_attr_t attr;
-	char *thread_name = NULL;
 	struct pthread_setname_trampoline_args *t_args;
 
+	t_args = calloc(1, sizeof(*t_args));
+	if (!t_args)
+		return ENOMEM;
 	if (name) {
-		thread_name = strdup(name);
-		if (strlen(thread_name) >= 15)
-			thread_name[15] = '\0';
+		t_args->has_name = 1;
+		snprintf(t_args->thread_name, sizeof(t_args->thread_name), "%s", name);
 	}
-	t_args = malloc(sizeof(struct pthread_setname_trampoline_args));
-	t_args->thread_name = thread_name;
 	t_args->thread_start = start_routine;
 	t_args->thread_args = arg;
-	t_args->thread = thread;
 	if (detached) {
 		pthread_attr_init(&attr);
 		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
@@ -83,5 +82,7 @@ int create_thread(pthread_t *thread,  void *(*start_routine) (void *), void *arg
 	} else {
 		rc = pthread_create(thread, NULL, pthread_setname_trampoline, t_args);
 	}
+	if (rc)
+		free(t_args);
 	return rc;
 }
