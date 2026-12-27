@@ -271,18 +271,20 @@ static struct ssgl_ipaddr bind_addr; /* family == SSGL_AF_NONE -> all interfaces
 static uint32_t bind_scope_id = 0;
 
 static struct multiverse_server_info {
-	int sock;			/* Socket to the snis_multiverse process */
+	int sock;			/* Socket to the snis_multiverse process, or -1 if disconnected */
+	int owned_sock;			/* Socket fd closed only after joining reader/writer threads */
 	struct ssgl_ipaddr ipaddr;		/* IP address of snis_multiverse obtained from ssgl_server */
 	struct ssgl_ipaddr real_ipaddr;		/* Alternate IP address obtained from ssgl */
 	uint64_t server_id;		/* SSGL server_id of connected snis_multiverse */
 	uint16_t port;			/* listening port of snis_multiverse obtained from ssgl_server */
 	pthread_t read_thread;		/* Thread that reads from snis_multiverse */
 	pthread_t write_thread;		/* Thread to write to snis_multiverse */
+	int read_thread_started;	/* 1 if read_thread is running and must be joined */
+	int write_thread_started;	/* 1 if write_thread is running and must be joined */
 	pthread_cond_t write_cond;	/* Used by thread writing to snis_multiverse */
 	struct packed_buffer_queue mverse_queue; /* queue of packets to be sent to snis_multiverse */
-	pthread_mutex_t queue_mutex;	/* mutex to protext mverse_queue */
-	pthread_mutex_t event_mutex;	/* mutex to protect write_cond */
-	pthread_mutex_t exit_mutex;	/* Used to protect writer_time_to_exit and reader_time_to_exit */
+	pthread_mutex_t queue_mutex;	/* mutex to protect mverse_queue */
+	pthread_mutex_t event_mutex;	/* protects write_cond, sock, and exit flags */
 	int have_packets_to_xmit;	/* How write_thread knows there are things in the queue to xmit */
 	int writer_time_to_exit;	/* How write_thread knows when to exit */
 	int reader_time_to_exit;	/* How read_thread knows when to exit */
@@ -29816,6 +29818,11 @@ static void service_connection(int connection)
 	bridgenum = client[i].bridge;
 	shipid = bridgelist[bridgenum].shipid;
 
+	snis_server_cross_check_opcodes(&client[i]);
+	queue_set_solarsystem(&client[i]);
+	client_unlock();
+	pthread_mutex_unlock(&universe_mutex);
+
 	if (need_mv_state && multiverse_server && multiverse_server->sock != -1) {
 		struct packed_buffer *state_pb;
 
@@ -29826,11 +29833,6 @@ static void service_connection(int connection)
 			queue_to_multiverse(multiverse_server, state_pb);
 		}
 	}
-
-	snis_server_cross_check_opcodes(&client[i]);
-	queue_set_solarsystem(&client[i]);
-	client_unlock();
-	pthread_mutex_unlock(&universe_mutex);
 
 	/* Send AUTH_RESULT before starting reader/writer threads so it is never
 	 * interleaved with game opcodes.
@@ -30993,7 +30995,7 @@ static void update_multiverse_bridge_count(double current_time)
 	if (current_time - last_time < 5.0)
 		return;
 
-	if (!multiverse_server)
+	if (!multiverse_server || multiverse_server->sock == -1)
 		return;
 
 	bridge_count = nbridges;
@@ -34867,10 +34869,14 @@ static void process_options(int argc, char *argv[])
 			if (!multiverse_server) {
 				multiverse_server = malloc(sizeof(*multiverse_server));
 				memset(multiverse_server, 0, sizeof(*multiverse_server));
+				multiverse_server->sock = -1;
+				multiverse_server->owned_sock = -1;
+				packed_buffer_queue_init(&multiverse_server->mverse_queue);
+				pthread_mutex_init(&multiverse_server->queue_mutex, NULL);
+				pthread_mutex_init(&multiverse_server->event_mutex, NULL);
+				pthread_cond_init(&multiverse_server->write_cond, NULL);
 			}
 			strlcpy(multiverse_server->location, optarg, sizeof(multiverse_server->location));
-			multiverse_server->sock = -1;
-			pthread_mutex_init(&multiverse_server->queue_mutex, NULL);
 			break;
 		case 's':
 			solarsystem_name = optarg;
@@ -34948,13 +34954,11 @@ static void wait_for_multiverse_bound_packets(struct multiverse_server_info *msi
 	int rc;
 
 	pthread_mutex_lock(&msi->event_mutex);
-	while (!msi->have_packets_to_xmit) {
+	while (!msi->have_packets_to_xmit && !msi->writer_time_to_exit) {
 		rc = pthread_cond_wait(&msi->write_cond, &msi->event_mutex);
 		if (rc != 0)
 			printf("%s: pthread_cond_wait failed %s:%d.\n",
 				logprefix(), __FILE__, __LINE__);
-		if (msi->have_packets_to_xmit)
-			break;
 	}
 	pthread_mutex_unlock(&msi->event_mutex);
 }
@@ -34974,13 +34978,22 @@ static void wakeup_multiverse_writer(struct multiverse_server_info *msi)
 static void write_queued_packets_to_mvserver(struct multiverse_server_info *msi)
 {
 	struct packed_buffer *buffer;
-	int rc;
+	int rc, sock, notify_disappeared;
 	static int snis_multiverse_seen_recently = 0;
 
 	pthread_mutex_lock(&msi->event_mutex);
+	if (msi->writer_time_to_exit || msi->sock < 0) {
+		msi->have_packets_to_xmit = 0;
+		pthread_mutex_unlock(&msi->event_mutex);
+		return;
+	}
+	sock = msi->owned_sock;
 	buffer = packed_buffer_queue_combine(&msi->mverse_queue, &msi->queue_mutex);
+	msi->have_packets_to_xmit = 0;
+	pthread_mutex_unlock(&msi->event_mutex);
+
 	if (buffer) {
-		rc = snis_writesocket(msi->sock, buffer->buffer, buffer->buffer_size);
+		rc = snis_writesocket(sock, buffer->buffer, buffer->buffer_size);
 		packed_buffer_free(buffer);
 		if (rc) {
 			if (snis_multiverse_seen_recently)
@@ -34993,40 +35006,45 @@ static void write_queued_packets_to_mvserver(struct multiverse_server_info *msi)
 			fprintf(stderr, "%s: multiverse_writer awakened, but nothing to write.\n",
 				logprefix());
 	}
-	if (msi->have_packets_to_xmit)
-		msi->have_packets_to_xmit = 0;
-	pthread_mutex_unlock(&msi->event_mutex);
 	return;
 
 badserver:
-	if (snis_multiverse_seen_recently)
-		send_demon_console_color_msg(RED, "snis_server: multiverse server disappeared");
+	notify_disappeared = snis_multiverse_seen_recently;
 	snis_multiverse_seen_recently = 0;
-	pthread_mutex_unlock(&msi->event_mutex);
-	shutdown(msi->sock, SHUT_RDWR);
-	close(msi->sock);
+
+	pthread_mutex_lock(&msi->event_mutex);
+	msi->reader_time_to_exit = 1;
+	msi->writer_time_to_exit = 1;
 	msi->sock = -1;
-	msi->port = (uint16_t) -1;	/* So that when snis_multiverse gets restarted, */
-					/* even if it happens to get the same IP and port */
-					/* it previously had, we will recognize it as having */
-					/* come back from the dead. */
+	pthread_cond_broadcast(&msi->write_cond);
+	pthread_mutex_unlock(&msi->event_mutex);
+
+	if (sock >= 0)
+		shutdown(sock, SHUT_RDWR);
+	mv_auth_abort_all_waiters();
+	if (notify_disappeared)
+		send_demon_console_color_msg(RED, "snis_server: multiverse server disappeared");
 }
 
 static void *multiverse_writer(void *arg)
 {
 	struct multiverse_server_info *msi = arg;
+	int exit_now;
 
 	assert(msi);
 	while (1) {
 		wait_for_multiverse_bound_packets(msi);
-		write_queued_packets_to_mvserver(msi);
-		pthread_mutex_lock(&msi->exit_mutex);
-		if (msi->writer_time_to_exit) {
-			msi->writer_time_to_exit = 0;
-			pthread_mutex_unlock(&msi->exit_mutex);
+		pthread_mutex_lock(&msi->event_mutex);
+		exit_now = msi->writer_time_to_exit;
+		pthread_mutex_unlock(&msi->event_mutex);
+		if (exit_now)
 			break;
-		}
-		pthread_mutex_unlock(&msi->exit_mutex);
+		write_queued_packets_to_mvserver(msi);
+		pthread_mutex_lock(&msi->event_mutex);
+		exit_now = msi->writer_time_to_exit;
+		pthread_mutex_unlock(&msi->event_mutex);
+		if (exit_now)
+			break;
 	}
 	fprintf(stderr, "%s: multiverse_writer thread exiting\n", logprefix());
 	return NULL;
@@ -35061,12 +35079,12 @@ static int process_update_bridge(struct multiverse_server_info *msi)
 	fprintf(stderr, "%s: process_update bridge 1, expecting %d bytes\n", logprefix(), bytes_to_read);
 	memset(buffer, 0, sizeof(buffer));
 	memset(ship_key, 0, sizeof(ship_key));
-	rc = snis_readsocket(msi->sock, ship_key, SNIS_SCRAM_SHIP_KEY_LEN);
+	rc = snis_readsocket(msi->owned_sock, ship_key, SNIS_SCRAM_SHIP_KEY_LEN);
 	if (rc != 0)
 		return rc;
 	BUILD_ASSERT(sizeof(buffer) > bytes_to_read);
 	memset(buffer, 0, sizeof(buffer));
-	rc = snis_readsocket(msi->sock, buffer, bytes_to_read);
+	rc = snis_readsocket(msi->owned_sock, buffer, bytes_to_read);
 	if (rc != 0)
 		return rc;
 	fprintf(stderr, "%s: update bridge 3\n", logprefix());
@@ -35124,7 +35142,7 @@ static int process_multiverse_auth_challenge(struct multiverse_server_info *msi)
 	uint8_t server_nonce[SNIS_SCRAM_NONCE_LEN];
 	int i;
 
-	if (snis_readsocket(msi->sock, buf, sizeof(buf)) != 0)
+	if (snis_readsocket(msi->owned_sock, buf, sizeof(buf)) != 0)
 		return -1;
 	packed_buffer_init(&pb, buf, sizeof(buf));
 	req_id = packed_buffer_extract_u32(&pb);
@@ -35163,7 +35181,7 @@ static int process_multiverse_auth_result(struct multiverse_server_info *msi)
 	char resident_solarsystem[20];
 	int i;
 
-	if (snis_readsocket(msi->sock, buf, sizeof(buf)) != 0)
+	if (snis_readsocket(msi->owned_sock, buf, sizeof(buf)) != 0)
 		return -1;
 	packed_buffer_init(&pb, buf, sizeof(buf));
 	req_id = packed_buffer_extract_u32(&pb);
@@ -35197,7 +35215,7 @@ static int process_multiverse_bridge_state_empty(struct multiverse_server_info *
 	uint8_t ship_key[SNIS_SCRAM_SHIP_KEY_LEN];
 	int b;
 
-	if (snis_readsocket(msi->sock, ship_key, sizeof(ship_key)) != 0)
+	if (snis_readsocket(msi->owned_sock, ship_key, sizeof(ship_key)) != 0)
 		return -1;
 	pthread_mutex_lock(&universe_mutex);
 	b = lookup_bridge_by_ship_key(ship_key);
@@ -35215,10 +35233,10 @@ static int process_multiverse_update_bridge_cargo(struct multiverse_server_info 
 	unsigned char data[1024];
 	struct snis_entity *o = NULL;
 
-	rc = snis_readsocket(msi->sock, ship_key, sizeof(ship_key));
+	rc = snis_readsocket(msi->owned_sock, ship_key, sizeof(ship_key));
 	if (rc)
 		return rc;
-	rc = snis_readsocket(msi->sock, &len, sizeof(len));
+	rc = snis_readsocket(msi->owned_sock, &len, sizeof(len));
 	if (rc < 0) {
 		fprintf(stderr, "snis_readsocket: %s%d: %s\n", __FILE__, __LINE__, strerror(errno));
 		return -1;
@@ -35229,12 +35247,12 @@ static int process_multiverse_update_bridge_cargo(struct multiverse_server_info 
 	if (b < 0) {
 		pthread_mutex_unlock(&universe_mutex);
 		fprintf(stderr, "%s: received cargo update for unknown ship key, discarding\n", logprefix());
-		return discard_socket_bytes(msi->sock, len);
+		return discard_socket_bytes(msi->owned_sock, len);
 	}
 	int index = lookup_by_id(bridgelist[b].shipid);
 	if (index < 0) {
 		pthread_mutex_unlock(&universe_mutex);
-		return discard_socket_bytes(msi->sock, len);
+		return discard_socket_bytes(msi->owned_sock, len);
 	}
 	o = &go[index];
 
@@ -35243,7 +35261,7 @@ static int process_multiverse_update_bridge_cargo(struct multiverse_server_info 
 		pthread_mutex_unlock(&universe_mutex);
 		return -1;
 	}
-	rc = snis_readsocket(msi->sock, data, len);
+	rc = snis_readsocket(msi->owned_sock, data, len);
 	if (rc < 0) {
 		fprintf(stderr, "snis_readsocket: %s%d: %s\n", __FILE__, __LINE__, strerror(errno));
 		pthread_mutex_unlock(&universe_mutex);
@@ -35459,10 +35477,10 @@ static int process_multiverse_update_bridge_passengers(struct multiverse_server_
 	unsigned char data[1024];
 	struct snis_entity *o = NULL;
 
-	rc = snis_readsocket(msi->sock, ship_key, sizeof(ship_key));
+	rc = snis_readsocket(msi->owned_sock, ship_key, sizeof(ship_key));
 	if (rc)
 		return rc;
-	rc = snis_readsocket(msi->sock, &len, sizeof(len));
+	rc = snis_readsocket(msi->owned_sock, &len, sizeof(len));
 	if (rc < 0) {
 		fprintf(stderr, "snis_readsocket: %s%d: %s\n", __FILE__, __LINE__, strerror(errno));
 		return -1;
@@ -35473,12 +35491,12 @@ static int process_multiverse_update_bridge_passengers(struct multiverse_server_
 	if (b < 0) {
 		pthread_mutex_unlock(&universe_mutex);
 		fprintf(stderr, "%s: received passenger update for unknown ship key, discarding\n", logprefix());
-		return discard_socket_bytes(msi->sock, len);
+		return discard_socket_bytes(msi->owned_sock, len);
 	}
 	int index = lookup_by_id(bridgelist[b].shipid);
 	if (index < 0) {
 		pthread_mutex_unlock(&universe_mutex);
-		return discard_socket_bytes(msi->sock, len);
+		return discard_socket_bytes(msi->owned_sock, len);
 	}
 	o = &go[index];
 
@@ -35487,7 +35505,7 @@ static int process_multiverse_update_bridge_passengers(struct multiverse_server_
 		pthread_mutex_unlock(&universe_mutex);
 		return -1;
 	}
-	rc = snis_readsocket(msi->sock, data, len);
+	rc = snis_readsocket(msi->owned_sock, data, len);
 	if (rc < 0) {
 		fprintf(stderr, "snis_readsocket: %s%d: %s\n", __FILE__, __LINE__, strerror(errno));
 		pthread_mutex_unlock(&universe_mutex);
@@ -35546,7 +35564,7 @@ static void *multiverse_reader(void *arg)
 {
 	struct multiverse_server_info *msi = arg;
 	uint8_t previous_opcode, last_opcode, opcode;
-	int rc;
+	int rc, was_exiting;
 
 	assert(msi);
 
@@ -35558,11 +35576,11 @@ static void *multiverse_reader(void *arg)
 		opcode = 0x00;
 		if (multiverse_debug)
 			fprintf(stderr, "%s: reading from multiverse sock = %d...\n",
-				logprefix(), msi->sock);
-		rc = snis_readsocket(msi->sock, &opcode, sizeof(opcode));
+				logprefix(), msi->owned_sock);
+		rc = snis_readsocket(msi->owned_sock, &opcode, sizeof(opcode));
 		if (multiverse_debug)
 			fprintf(stderr, "%s: read from multiverse, rc = %d, sock = %d\n",
-				logprefix(), rc, msi->sock);
+				logprefix(), rc, msi->owned_sock);
 		if (rc != 0) {
 			fprintf(stderr, "snis_server multiverse_reader(): snis_readsocket returns %d, errno  %s\n",
 				rc, strerror(errno));
@@ -35622,16 +35640,27 @@ static void *multiverse_reader(void *arg)
 	return NULL;
 
 protocol_error:
-	fprintf(stderr, "%s: protocol error in data from multiverse_server\n", logprefix());
-	fprintf(stderr, "%s: opcodes: current = %hhu, last = %hhu, previous = %hhu\n",
-			logprefix(), opcode, last_opcode, previous_opcode);
-	snis_print_last_buffer("snis_server: ", msi->sock);
-	mv_auth_abort_all_waiters();
-	shutdown(msi->sock, SHUT_RDWR);
-	close(msi->sock);
+	pthread_mutex_lock(&msi->event_mutex);
+	was_exiting = msi->reader_time_to_exit;
+	msi->reader_time_to_exit = 1;
+	msi->writer_time_to_exit = 1;
 	msi->sock = -1;
+	pthread_cond_broadcast(&msi->write_cond);
+	pthread_mutex_unlock(&msi->event_mutex);
+
+	if (!was_exiting) {
+		fprintf(stderr, "%s: protocol error in data from multiverse_server\n", logprefix());
+		fprintf(stderr, "%s: opcodes: current = %hhu, last = %hhu, previous = %hhu\n",
+				logprefix(), opcode, last_opcode, previous_opcode);
+		snis_print_last_buffer("snis_server: ", msi->owned_sock);
+	}
+	if (msi->owned_sock >= 0)
+		shutdown(msi->owned_sock, SHUT_RDWR);
+	mv_auth_abort_all_waiters();
 	return NULL;
 }
+
+static void disconnect_from_multiverse(struct multiverse_server_info *msi);
 
 static void connect_to_multiverse(struct multiverse_server_info *msi,
 					const struct ssgl_game_server *gs)
@@ -35715,7 +35744,7 @@ static void connect_to_multiverse(struct multiverse_server_info *msi,
 		fprintf(stderr, "%s: snis_readsocket failed: %d (%d:%s)\n",
 				logprefix(), rc, errno, strerror(errno));
 		fprintf(stderr, "response = '%s'\n", response);
-		sock = -1;
+		goto error;
 	}
 	response[len] = '\0';
 	if (multiverse_debug)
@@ -35735,6 +35764,7 @@ static void connect_to_multiverse(struct multiverse_server_info *msi,
 	if (rc != 0) {
 		fprintf(stderr, "%s: failed to write starsystem name to snis_multiverse\n",
 			logprefix());
+		goto error;
 	}
 	if (multiverse_debug) {
 		fprintf(stderr, "%s: write starsystem name %s to multiverse\n", logprefix(), starsystem_name);
@@ -35748,35 +35778,46 @@ static void connect_to_multiverse(struct multiverse_server_info *msi,
 		}
 	}
 
-	msi->sock = sock;
+	{
+		struct packed_buffer *stale;
+
+		stale = packed_buffer_queue_combine(&msi->mverse_queue, &msi->queue_mutex);
+		if (stale)
+			packed_buffer_free(stale);
+	}
+	msi->owned_sock = sock;
 	msi->ipaddr = (connected_addr.family != SSGL_AF_NONE) ? connected_addr : gs->ipaddr;
 	msi->real_ipaddr = gs->real_ipaddr;
 	msi->server_id = gs->server_id;
 	msi->port = port;
+	pthread_mutex_lock(&msi->event_mutex);
 	msi->writer_time_to_exit = 0;
 	msi->reader_time_to_exit = 0;
 	msi->have_packets_to_xmit = 0;
-	packed_buffer_queue_init(&msi->mverse_queue);
-	pthread_mutex_init(&msi->queue_mutex, NULL);
-	pthread_mutex_init(&msi->event_mutex, NULL);
-	pthread_mutex_init(&msi->exit_mutex, NULL);
-	pthread_cond_init(&msi->write_cond, NULL);
+	msi->sock = sock;
+	pthread_mutex_unlock(&msi->event_mutex);
 	if (multiverse_debug)
 		fprintf(stderr, "%s: starting multiverse reader thread\n", logprefix());
-	rc = create_thread(&msi->read_thread, multiverse_reader, msi, "sniss-mvrdr", 1);
+	rc = create_thread(&msi->read_thread, multiverse_reader, msi, "sniss-mvrdr", 0);
 	if (rc) {
 		fprintf(stderr, "%s: Failed to create multiverse reader thread: %d '%s', '%s'\n",
 			logprefix(), rc, strerror(rc), strerror(errno));
+		disconnect_from_multiverse(msi);
+		return;
 	}
+	msi->read_thread_started = 1;
 	if (multiverse_debug) {
 		fprintf(stderr, "%s: started multiverse reader thread\n", logprefix());
 		fprintf(stderr, "%s: starting multiverse writer thread\n", logprefix());
 	}
-	rc = create_thread(&msi->write_thread, multiverse_writer, msi, "sniss-mvwrtr", 1);
+	rc = create_thread(&msi->write_thread, multiverse_writer, msi, "sniss-mvwrtr", 0);
 	if (rc) {
 		fprintf(stderr, "%s: Failed to create multiverse writer thread: %d '%s', '%s'\n",
 			logprefix(), rc, strerror(rc), strerror(errno));
+		disconnect_from_multiverse(msi);
+		return;
 	}
+	msi->write_thread_started = 1;
 	if (multiverse_debug)
 		fprintf(stderr, "%s: started multiverse writer thread\n", logprefix());
 	return;
@@ -35785,8 +35826,6 @@ error:
 	if (sock >= 0) {
 		shutdown(sock, SHUT_RDWR);
 		close(sock);
-		msi->sock = -1;
-		msi->port = -1;
 	}
 	return;
 }
@@ -35806,14 +35845,27 @@ static void disconnect_from_multiverse(struct multiverse_server_info *msi)
 	}
 
 	/* Tell multiverse reader and writer threads to exit */
-	pthread_mutex_lock(&msi->exit_mutex);
+	pthread_mutex_lock(&msi->event_mutex);
 	msi->reader_time_to_exit = 1;
 	msi->writer_time_to_exit = 1;
-	pthread_mutex_unlock(&msi->exit_mutex);
-	wakeup_multiverse_writer(msi);
-	close(msi->sock); /* This will wake up the multiverse_reader thread and make it quit. */
 	msi->sock = -1;
+	pthread_cond_broadcast(&msi->write_cond);
+	pthread_mutex_unlock(&msi->event_mutex);
+	if (msi->owned_sock >= 0)
+		shutdown(msi->owned_sock, SHUT_RDWR);
 	mv_auth_abort_all_waiters();
+	if (msi->read_thread_started) {
+		pthread_join(msi->read_thread, NULL);
+		msi->read_thread_started = 0;
+	}
+	if (msi->write_thread_started) {
+		pthread_join(msi->write_thread, NULL);
+		msi->write_thread_started = 0;
+	}
+	if (msi->owned_sock >= 0) {
+		close(msi->owned_sock);
+		msi->owned_sock = -1;
+	}
 }
 
 static void update_starmap(struct ssgl_game_server *gameserver, int ngameservers)
@@ -35903,10 +35955,12 @@ static void servers_changed_cb(__attribute__((unused)) void *cookie)
 		return;
 	}
 
-	fprintf(stderr, "%s: servers_changed_cb taking queue lock\n", logprefix());
-	pthread_mutex_lock(&multiverse_server->queue_mutex);
-	fprintf(stderr, "%s: servers_changed_cb got queue lock (nservers = %d)\n",
-			logprefix(), nservers);
+	int mv_sock;
+
+	pthread_mutex_lock(&multiverse_server->event_mutex);
+	mv_sock = multiverse_server->sock;
+	pthread_mutex_unlock(&multiverse_server->event_mutex);
+
 	for (i = 0; i < nservers; i++) {
 		fprintf(stderr, "%s: servers_changed_cb i = %d\n", logprefix(), i);
 		if (strncmp(gameserver[i].location, multiverse_server->location, SSGL_LOCATIONSIZE) != 0)
@@ -35918,7 +35972,7 @@ static void servers_changed_cb(__attribute__((unused)) void *cookie)
 			continue;
 		fprintf(stderr, "%s: servers_changed_cb i = %d, game type = SNIS-MVERSE\n",
 			logprefix(), i);
-		if (multiverse_server->sock != -1 &&
+		if (mv_sock != -1 &&
 			ntohs(gameserver[i].port) == multiverse_server->port &&
 			((gameserver[i].server_id != 0 &&
 			  gameserver[i].server_id == multiverse_server->server_id) ||
@@ -35945,19 +35999,18 @@ static void servers_changed_cb(__attribute__((unused)) void *cookie)
 	}
 
 	if (!found_multiverse_server || nservers <= 0) {
-		pthread_mutex_unlock(&multiverse_server->queue_mutex);
 		free(gameserver);
 		return;
 	}
 
 	if (same_as_before) {
 		fprintf(stderr, "%s: multiverse servers same as before\n", logprefix());
-		pthread_mutex_unlock(&multiverse_server->queue_mutex);
 		free(gameserver);
 		return;
 	}
 
-	if (multiverse_server->sock != -1) {
+	if (mv_sock != -1 || multiverse_server->owned_sock != -1 ||
+	    multiverse_server->read_thread_started || multiverse_server->write_thread_started) {
 		fprintf(stderr, "%s: servers_changed_cb disconnecting from multiverse server\n",
 			logprefix());
 		disconnect_from_multiverse(multiverse_server);
@@ -35965,14 +36018,13 @@ static void servers_changed_cb(__attribute__((unused)) void *cookie)
 	fprintf(stderr, "%s: servers_changed_cb connecting to multiverse server\n",
 			logprefix());
 	connect_to_multiverse(multiverse_server, &selected_mv);
-	if (multiverse_server->sock >= 0)
+	pthread_mutex_lock(&multiverse_server->event_mutex);
+	mv_sock = multiverse_server->sock;
+	pthread_mutex_unlock(&multiverse_server->event_mutex);
+	if (mv_sock >= 0)
 		send_demon_console_color_msg(YELLOW, "%s connected to multiverse server", logprefix());
 	else
 		send_demon_console_color_msg(RED, "%s failed to connect to multiverse server", logprefix());
-	fprintf(stderr, "%s: servers_changed_cb releasing queue lock\n",
-		logprefix());
-	pthread_mutex_unlock(&multiverse_server->queue_mutex);
-	fprintf(stderr, "%s: servers_changed_cb released queue lock\n", logprefix());
 	if (gameserver)
 		free(gameserver);
 }
@@ -36123,6 +36175,9 @@ int main(int argc, char *argv[])
 				"--nolobby and --multiverse option are mutually exclusive\n");
 			fprintf(stderr,
 				"ignoring --multiverse option\n");
+			pthread_mutex_destroy(&multiverse_server->queue_mutex);
+			pthread_mutex_destroy(&multiverse_server->event_mutex);
+			pthread_cond_destroy(&multiverse_server->write_cond);
 			free(multiverse_server);
 			multiverse_server = NULL;
 		}
