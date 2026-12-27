@@ -96,7 +96,7 @@ static int compare_game_server_list(struct ssgl_game_server *a, int acount,
 		return 1;
 	if (acount != bcount)
 		return 1;
-	return memcmp(a, b, sizeof(*a) * acount);
+	return memcmp(a, b, sizeof(*a) * acount) != 0;
 }
 
 static void copy_game_server_list(struct ssgl_game_server **output, int *outputcount,
@@ -178,7 +178,7 @@ static void *server_tracker_thread(void *tracker_info)
 
 		changed =
 			compare_game_server_list(st->game_server, st->game_server_count,
-							game_server, game_server_count) +
+							game_server, game_server_count) ||
 			compare_game_server_list(st->mverse_server, st->mverse_server_count,
 							mverse_server, mverse_server_count);
 		if (changed) {
