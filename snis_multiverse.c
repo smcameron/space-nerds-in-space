@@ -2405,6 +2405,7 @@ static void start_snis_server(char *starsystem_name)
 	char snis_server_port_range[100];
 	char snis_server_bind_opt[160] = "";
 	char snis_server_key_opt[PATH_MAX + 64] = "";
+	char quoted_lobby[1024];
 	int rc;
 	char *snis_log_dir = getenv("SNIS_LOG_DIR");
 	if (!snis_log_dir)
@@ -2426,10 +2427,11 @@ static void start_snis_server(char *starsystem_name)
 		snprintf(snis_server_key_opt, sizeof(snis_server_key_opt),
 			"--multiverse-key-file %s", quoted_key);
 	}
+	shell_quote_single(lobby, quoted_lobby, sizeof(quoted_lobby));
 	snprintf(cmd, sizeof(cmd) - 1,
 			"%s/snis_server -l %s -L %s -m %s -s %s %s %s %s %s > %s/snis_server.%s.log 2>&1 &",
 			bindir,
-			lobby, upper_snis_server_location, location, snis_server_location,
+			quoted_lobby, upper_snis_server_location, location, snis_server_location,
 			allow_remote_networks ? "--allow-remote-networks" : "",
 			snis_server_port_min > -1 ? snis_server_port_range : "",
 			snis_server_bind_opt,

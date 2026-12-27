@@ -383,8 +383,10 @@ struct options_ui {
 	struct button *solarsystem_enforcement;
 	struct label *lobbyhost_label;
 	struct label *lobbyport_label;
+	struct label *bind_addr_label;
 	struct snis_text_input_box *lobbyhost_input;
 	struct snis_text_input_box *lobbyport_input;
+	struct snis_text_input_box *bind_addr_input;
 	struct snis_text_input_box *mv_port_number_input;
 	struct snis_text_input_box *ss_port_range_input;
 	struct button *NAT_ghetto_mode_btn;

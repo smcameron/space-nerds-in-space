@@ -61,6 +61,13 @@ different than 16:9.
 \fB\-A, --allroles\fR
 This snis_client should be able to display all roles.
 .TP
+\fB\-b ip|iface, --bind ip|iface\fR
+Pre-populate the launcher OPTIONS bind address with a local IP address or
+interface name (for example, ::1, 192.168.1.10, or eth0).  This is passed as
+--bind to locally started ssgl_server, snis_multiverse, and snis_server
+processes.  Unless --lobbyhost or --nolobby is also given, the lobby host is
+updated to the resolved address.
+.TP
 \fB\-C, --comms\fR
 Request this client process support the COMMS (communication) role.
 .TP

@@ -45,6 +45,7 @@ static const struct snis_process_options default_options = {
 	},
 	.lobbyhost = "localhost",
 	.lobbyport = "2914",
+	.bind_addr = "",
 	.no_lobby = 0,
 };
 

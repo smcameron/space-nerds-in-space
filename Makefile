@@ -1049,7 +1049,7 @@ $(OD)/png_utils.o:	png_utils.c png_utils.h Makefile ${ODT}
 $(OD)/workqueue.o:	workqueue.h
 $(OD)/string-utils.o:	string-utils.h stacktrace.h
 $(OD)/read_menu_file.o:	read_menu_file.h string-utils.h
-$(OD)/snis_client_forker.o:	snis_client_forker.h string-utils.h
+$(OD)/snis_client_forker.o:	snis_client_forker.h snis_process_options.h string-utils.h
 $(OD)/snis_process_options.o:	snis_process_options.h string-utils.h
 $(OD)/xdg_base_dir_spec.o:	xdg_base_dir_spec.h
 $(OD)/snis_tweak.o:	snis_tweak.h

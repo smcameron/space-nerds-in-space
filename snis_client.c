@@ -46,6 +46,7 @@
 #include <netinet/in.h>
 #include <netinet/ip.h>
 #include <arpa/inet.h>
+#include <net/if.h>
 #include <getopt.h>
 #include <signal.h>
 #include <sys/ioctl.h>
@@ -25760,7 +25761,7 @@ static void init_options_ui(void)
 	snis_button_set_hover_color(options_ui.autowrangle_btn, hover_color);
 
 	x -= txx(10);
-	y = txy(50 + 180);
+	y = txy(190);
 	options_ui.server_opts = snis_label_init(x, y, "SNIS SERVER OPTIONS", color, TINY_FONT);
 	y += txy(20);
 	x += txx(10);
@@ -25793,7 +25794,7 @@ static void init_options_ui(void)
 	snis_button_set_hover_color(options_ui.ss_enable_enscript_btn, hover_color);
 	y += txx(20);
 
-	y = txy(50 + 180 + 180);
+	y = txy(320);
 	x -= txx(10);
 	options_ui.client_opts = snis_label_init(x, y, "GLOBAL OPTIONS", color, TINY_FONT);
 	x += txx(10);
@@ -25819,15 +25820,20 @@ static void init_options_ui(void)
 	y += txy(30);
 
 	options_ui.lobbyhost_label = snis_label_init(x, y, "LOBBY HOST:", color, NANO_FONT);
-	options_ui.lobbyhost_input = snis_text_input_box_init(x + txx(80), y - txy(15), txy(25), txx(550),
+	options_ui.lobbyhost_input = snis_text_input_box_init(x + txx(100), y - txy(15), txy(25), txx(530),
 					color, NANO_FONT, child_process_options.lobbyhost,
 					sizeof(child_process_options.lobbyhost), &timer, NULL, NULL);
 	y += txy(30);
 	options_ui.lobbyport_label = snis_label_init(x, y, "LOBBY PORT:", color, NANO_FONT);
-	options_ui.lobbyport_input = snis_text_input_box_init(x + txx(80), y - txy(15), txy(25), txx(80),
+	options_ui.lobbyport_input = snis_text_input_box_init(x + txx(100), y - txy(15), txy(25), txx(80),
 					color, NANO_FONT, child_process_options.lobbyport,
 					sizeof(child_process_options.lobbyport), &timer, NULL, NULL);
 	y += txy(30);
+	options_ui.bind_addr_label = snis_label_init(x, y, "BIND ADDRESS:", color, NANO_FONT);
+	options_ui.bind_addr_input = snis_text_input_box_init(x + txx(100), y - txy(15), txy(25), txx(530),
+					color, NANO_FONT, child_process_options.bind_addr,
+					sizeof(child_process_options.bind_addr), &timer, NULL, NULL);
+	y += txy(35);
 	options_ui.NAT_ghetto_mode_btn = snis_button_init(x, y, -1, -1,
 			"NAT GHETTO MODE", color,
 			NANO_FONT, snis_button_generic_checkbox_toggler, &NAT_ghetto_mode);
@@ -25912,6 +25918,12 @@ static void init_options_ui(void)
 	ui_add_label(options_ui.lobbyport_label, DISPLAYMODE_OPTIONS);
 	ui_add_text_input_box(options_ui.lobbyport_input, DISPLAYMODE_OPTIONS);
 	ui_set_widget_tooltip(options_ui.lobbyport_input, "ENTER LOBBY PORT NUMBER");
+	ui_add_label(options_ui.bind_addr_label, DISPLAYMODE_OPTIONS);
+	ui_add_text_input_box(options_ui.bind_addr_input, DISPLAYMODE_OPTIONS);
+	ui_set_widget_tooltip(options_ui.bind_addr_input,
+		"OPTIONAL LOCAL IP ADDRESS OR INTERFACE NAME (E.G.: ::1, 192.168.1.10, ETH0).\n"
+		"PASSED AS --BIND TO LOCALLY STARTED SSGL_SERVER, SNIS_MULTIVERSE,\n"
+		"AND SNIS_SERVER PROCESSES. LEAVE BLANK TO BIND ALL INTERFACES.");
 }
 
 static void launcher_update_assets_btn_pressed(__attribute__((unused)) void *x)
@@ -26345,43 +26357,182 @@ static int snis_server_options_are_correct(void)
 	return 1;
 }
 
-static int is_local_lobbyhost(const char *host)
+static char options_last_auto_lobbyhost[sizeof(((struct snis_process_options *) 0)->lobbyhost)] = "";
+
+/* Returns -1 if invalid or not a local address, 0 if empty (unpinned),
+ * or 1 if valid and resolved into resolved_out (when non-NULL).
+ */
+static int resolve_local_bind_spec(const char *spec, char *resolved_out,
+					size_t resolved_out_size)
 {
 	struct ssgl_ipaddr addr;
+	struct ssgl_iface ifaces[64];
+	uint32_t scope_id = 0;
+	int nlocal;
+
+	if (resolved_out && resolved_out_size > 0)
+		resolved_out[0] = '\0';
+	if (!spec || !spec[0])
+		return 0;
+	if (ssgl_resolve_bind_addr(spec, &addr, &scope_id) != 0)
+		return -1;
+	if (addr.family == SSGL_AF_IPV6 && ssgl_ipaddr_is_link_local(&addr) &&
+	    scope_id == 0)
+		return -1;
+	nlocal = ssgl_get_local_ifaces(ifaces, ARRAYSIZE(ifaces), 1);
+	if (!ssgl_ipaddr_is_local_host(&addr, ifaces, nlocal > 0 ? nlocal : 0))
+		return -1;
+	if (resolved_out && resolved_out_size > 0) {
+		if (ssgl_ipaddr_to_str(&addr, resolved_out, resolved_out_size) != 0)
+			return -1;
+		if (scope_id != 0 && ssgl_ipaddr_is_link_local(&addr)) {
+			char ifname[IF_NAMESIZE];
+			size_t len = strlen(resolved_out);
+			int n;
+
+			if (!if_indextoname(scope_id, ifname))
+				return -1;
+			n = snprintf(resolved_out + len, resolved_out_size - len,
+				     "%%%s", ifname);
+			if (n < 0 || (size_t) n >= resolved_out_size - len)
+				return -1;
+		}
+	}
+	return 1;
+}
+
+static int get_cached_bind_status(const char *spec, char *resolved_out,
+					size_t resolved_out_size)
+{
+	static char last_spec[sizeof(child_process_options.bind_addr)];
+	static char last_resolved[sizeof(child_process_options.bind_addr)];
+	static int last_rc;
+	static int initialized;
+
+	if (!spec)
+		spec = "";
+	if (!initialized || strcmp(spec, last_spec) != 0) {
+		strlcpy(last_spec, spec, sizeof(last_spec));
+		last_rc = resolve_local_bind_spec(spec, last_resolved,
+						  sizeof(last_resolved));
+		initialized = 1;
+	}
+	if (resolved_out && resolved_out_size > 0)
+		strlcpy(resolved_out, last_resolved, resolved_out_size);
+	return last_rc;
+}
+
+static int bind_options_are_correct(void)
+{
+	return get_cached_bind_status(child_process_options.bind_addr, NULL, 0) >= 0;
+}
+
+static int is_local_lobbyhost(const char *host)
+{
+	static char last_host[sizeof(((struct snis_process_options *) 0)->lobbyhost)];
+	static int last_result;
+	static int checks;
+	static int initialized;
+	char buf[INET6_ADDRSTRLEN + IF_NAMESIZE + 4];
+	const char *str, *percent;
+	struct ssgl_ipaddr addr;
+	struct ssgl_iface ifaces[64];
+	int nlocal;
 
 	if (!host || !host[0])
 		return 0;
-	if (strcasecmp(host, "localhost") == 0)
+
+	if (initialized && strcmp(host, last_host) == 0 && ++checks < 60)
+		return last_result;
+
+	strlcpy(last_host, host, sizeof(last_host));
+	checks = 0;
+	initialized = 1;
+	last_result = 0;
+
+	if (strcasecmp(host, "localhost") == 0) {
+		last_result = 1;
 		return 1;
-	if (ssgl_ipaddr_from_str(host, &addr) == 0 && ssgl_ipaddr_is_loopback(&addr))
+	}
+
+	str = host;
+	if (host[0] == '[') {
+		const char *end = strchr(host + 1, ']');
+		size_t len;
+
+		if (!end || end[1] != '\0')
+			return 0;
+		len = (size_t) (end - (host + 1));
+		if (len == 0 || len >= sizeof(buf))
+			return 0;
+		memcpy(buf, host + 1, len);
+		buf[len] = '\0';
+		str = buf;
+	}
+
+	percent = strchr(str, '%');
+	if (percent) {
+		char addr_part[INET6_ADDRSTRLEN + 4];
+		const char *zone = percent + 1;
+		size_t len = (size_t) (percent - str);
+
+		if (len == 0 || len >= sizeof(addr_part) || !zone[0])
+			return 0;
+		if (if_nametoindex(zone) == 0)
+			return 0;
+		memcpy(addr_part, str, len);
+		addr_part[len] = '\0';
+		if (ssgl_ipaddr_from_str(addr_part, &addr) != 0)
+			return 0;
+		if (addr.family != SSGL_AF_IPV6)
+			return 0;
+	} else {
+		if (ssgl_ipaddr_from_str(str, &addr) != 0)
+			return 0;
+	}
+
+	if (ssgl_ipaddr_is_loopback(&addr)) {
+		last_result = 1;
 		return 1;
-	return 0;
+	}
+
+	nlocal = ssgl_get_local_ifaces(ifaces, ARRAYSIZE(ifaces), 1);
+	if (ssgl_ipaddr_is_local_host(&addr, ifaces, nlocal > 0 ? nlocal : 0))
+		last_result = 1;
+
+	return last_result;
 }
 
 static void show_launcher(void)
 {
 	static int framecounter = 0;
+	int bind_ok = bind_options_are_correct();
+	int remote_or_no_lobby = avoid_lobby ||
+		!is_local_lobbyhost(child_process_options.lobbyhost);
 
-	if (avoid_lobby || !is_local_lobbyhost(child_process_options.lobbyhost)) {
+	if (remote_or_no_lobby)
+		snis_button_set_label(launcher_ui.connect_client_btn, "CONNECT CLIENT TO SNIS SERVER");
+	else
+		snis_button_set_label(launcher_ui.connect_client_btn, "CONNECT CLIENT TO LOBBY");
+
+	if (remote_or_no_lobby || !bind_ok) {
 		snis_button_disable(launcher_ui.start_servers_btn);
 		pull_down_menu_item_disable(launcher_ui.menu,
 			"SNIS", "START SNIS LOBBY PROCESS (SSGL_SERVER)");
-		snis_button_set_label(launcher_ui.connect_client_btn, "CONNECT CLIENT TO SNIS SERVER");
 	} else {
 		snis_button_enable(launcher_ui.start_servers_btn);
 		pull_down_menu_item_enable(launcher_ui.menu,
 			"SNIS", "START SNIS LOBBY PROCESS (SSGL_SERVER)");
-		snis_button_set_label(launcher_ui.connect_client_btn, "CONNECT CLIENT TO LOBBY");
 	}
 
-	if (multiverse_options_are_correct() && !avoid_lobby)
+	if (multiverse_options_are_correct() && !avoid_lobby && bind_ok)
 		pull_down_menu_item_enable(launcher_ui.menu,
 			"SNIS", "START SNIS MULTIVERSE PROCESS");
 	else
 		pull_down_menu_item_disable(launcher_ui.menu,
 			"SNIS", "START SNIS MULTIVERSE PROCESS");
 
-	if (snis_server_options_are_correct())
+	if (snis_server_options_are_correct() && bind_ok)
 		pull_down_menu_item_enable(launcher_ui.menu,
 			"SNIS", "START SNIS SERVER PROCESS");
 	else
@@ -26439,6 +26590,9 @@ static void show_options(void)
 	/* Check to see if the port ranges have been correctly filled out.  If not, then
 	 * make the port range input boxes red.
 	 */
+	static char last_synced_bind_spec[sizeof(child_process_options.bind_addr)];
+	static int bind_sync_initialized;
+	char resolved[sizeof(child_process_options.bind_addr)];
 	int rc, color, port;
 
 	color = UI_COLOR(launcher_button);
@@ -26497,6 +26651,39 @@ static void show_options(void)
 	else
 		color = RED;
 	snis_text_input_box_set_color(options_ui.lobbyport_input, color);
+
+	if (!bind_sync_initialized) {
+		strlcpy(last_synced_bind_spec, child_process_options.bind_addr,
+			sizeof(last_synced_bind_spec));
+		bind_sync_initialized = 1;
+	}
+	rc = get_cached_bind_status(child_process_options.bind_addr,
+				    resolved, sizeof(resolved));
+	if (rc >= 0)
+		color = UI_COLOR(launcher_button);
+	else
+		color = RED;
+	snis_text_input_box_set_color(options_ui.bind_addr_input, color);
+	if (rc >= 0 && strcmp(last_synced_bind_spec, child_process_options.bind_addr) != 0) {
+		int auto_controlled =
+			strcasecmp(child_process_options.lobbyhost, "localhost") == 0 ||
+			(options_last_auto_lobbyhost[0] != '\0' &&
+			 strcmp(child_process_options.lobbyhost,
+				options_last_auto_lobbyhost) == 0);
+
+		if (rc == 1 && auto_controlled) {
+			snis_text_input_box_set_contents(options_ui.lobbyhost_input, resolved);
+			strlcpy(options_last_auto_lobbyhost, resolved,
+				sizeof(options_last_auto_lobbyhost));
+		} else if (rc == 0 && options_last_auto_lobbyhost[0] != '\0' &&
+			   strcmp(child_process_options.lobbyhost,
+				  options_last_auto_lobbyhost) == 0) {
+			snis_text_input_box_set_contents(options_ui.lobbyhost_input, "localhost");
+			options_last_auto_lobbyhost[0] = '\0';
+		}
+		strlcpy(last_synced_bind_spec, child_process_options.bind_addr,
+			sizeof(last_synced_bind_spec));
+	}
 
 	station_label_disappears = 0;
 	show_common_screen("OPTIONS");
@@ -28217,11 +28404,12 @@ static void really_quit(void)
 
 static void usage(void)
 {
-	fprintf(stderr, "usage: snis_client [--aspect-ratio x,y] [--monitor m ] --lobbyhost lobbyhost \\\n"
-			"                   [ --solarsystem solarsystem ] --starship starshipname --pw password\n");
-	fprintf(stderr, "       snis_client [--aspect-ratio x,y] [--monitor m ] [ --solarsystem solarsystem ]\\\n"
-			"                    --nolobby --serverhost serverhost --serverport serverport\\\n"
-			"                    --starship starshipname --pw password\n");
+	fprintf(stderr, "usage: snis_client [--aspect-ratio x,y] [--monitor m ] [-b|--bind ip|iface] \\\n"
+			"                   --lobbyhost lobbyhost [ --solarsystem solarsystem ] \\\n"
+			"                   --starship starshipname --pw password\n");
+	fprintf(stderr, "       snis_client [--aspect-ratio x,y] [--monitor m ] [-b|--bind ip|iface] \\\n"
+			"                   [ --solarsystem solarsystem ] --nolobby --serverhost serverhost \\\n"
+			"                   --serverport serverport --starship starshipname --pw password\n");
 	fprintf(stderr, "       snis_client --acknowledgments\n");
 	fprintf(stderr, "       Example: ./snis_client --lobbyhost localhost --starship Enterprise --pw tribbles\n");
 	fprintf(stderr, "Note: serverhost and serverport are mutually exclusive with lobbyhost\n");
@@ -29547,6 +29735,7 @@ static struct option long_options[] = {
 	{ "allroles", no_argument, NULL, 'A' },
 	{ "acknowledgments", no_argument, NULL, OPT_ACKNOWLEDGMENTS },
 	{ "acknowledgements", no_argument, NULL, OPT_ACKNOWLEDGMENTS },
+	{ "bind", required_argument, NULL, 'b' },
 	{ "soundserver", no_argument, NULL, 'a' },
 	{ "projector", no_argument, NULL, 'J' },
 	{ "wled", no_argument, NULL, OPT_WLED },
@@ -29582,16 +29771,29 @@ static struct option long_options[] = {
 static void process_options(int argc, char *argv[])
 {
 	int x, y, rc, c, value;
+	int lobbyhost_explicit = 0;
+	char cli_bind_resolved[sizeof(child_process_options.bind_addr)] = "";
 
 	role = 0;
 	x = -1;
 	y = -1;
 	while (1) {
 		int option_index;
-		c = getopt_long(argc, argv, "AaCEfgJj:Ll:Nn:Mm:p:P:qr:Ss:tvW*:x", long_options, &option_index);
+		c = getopt_long(argc, argv, "Aab:CEfgJj:Ll:Nn:Mm:p:P:qr:Ss:tvW*:x", long_options, &option_index);
 		if (c == -1)
 			break;
 		switch (c) {
+		case 'b':
+			if (resolve_local_bind_spec(optarg, cli_bind_resolved,
+						    sizeof(cli_bind_resolved)) != 1) {
+				fprintf(stderr,
+					"snis_client: invalid bind address or interface '%s'\n",
+					optarg);
+				exit(1);
+			}
+			strlcpy(child_process_options.bind_addr, optarg,
+				sizeof(child_process_options.bind_addr));
+			break;
 		case OPT_ACKNOWLEDGMENTS:
 			acknowledgments();
 			exit(0);
@@ -29611,6 +29813,7 @@ static void process_options(int argc, char *argv[])
 			lobbyhost = optarg;
 			if (!lobbyhost)
 				usage();
+			lobbyhost_explicit = 1;
 			strlcpy(child_process_options.lobbyhost, lobbyhost,
 				sizeof(child_process_options.lobbyhost));
 			break;
@@ -29731,6 +29934,14 @@ static void process_options(int argc, char *argv[])
 		default:
 			usage();
 		}
+	}
+	if (cli_bind_resolved[0] != '\0' && !lobbyhost_explicit && !avoid_lobby) {
+		strlcpy(child_process_options.lobbyhost, cli_bind_resolved,
+			sizeof(child_process_options.lobbyhost));
+		strlcpy(options_last_auto_lobbyhost, cli_bind_resolved,
+			sizeof(options_last_auto_lobbyhost));
+		if (serverport == -1 && serverhost == NULL)
+			lobbyhost = child_process_options.lobbyhost;
 	}
 	if (role == 0)
 		role = ROLE_ALL;

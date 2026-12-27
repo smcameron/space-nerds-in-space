@@ -28,6 +28,7 @@ struct snis_process_options {
 	} snis_server;
 	char lobbyhost[256];
 	char lobbyport[15];
+	char bind_addr[128];
 	char no_lobby;
 };
 

@@ -54,6 +54,26 @@ static char *get_executable_path(void)
 	return path;
 }
 
+static char **build_ssgl_argv(char *ssgl_server)
+{
+	int argc = 2;
+	char **argv;
+	int i = 0;
+
+	if (options.bind_addr[0] != '\0')
+		argc += 2;
+
+	argv = calloc(argc, sizeof(char *));
+	argv[i++] = strdup(ssgl_server);
+	if (options.bind_addr[0] != '\0') {
+		argv[i++] = strdup("--bind");
+		argv[i++] = strdup(options.bind_addr);
+	}
+	argv[i++] = NULL;
+
+	return argv;
+}
+
 static void fork_ssgl(void)
 {
 	char *executable_path = get_executable_path();
@@ -66,13 +86,17 @@ static void fork_ssgl(void)
 	dirname(ssgl_server);
 	strcat(ssgl_server, "/ssgl_server");
 
+	char **ssgl_argv = build_ssgl_argv(ssgl_server);
+
 	int rc = fork();
 	if (!rc) { /* child process */
-		execl(ssgl_server, ssgl_server, NULL);
+		close(pipe_to_forker_process);
+		execv(ssgl_server, ssgl_argv);
 		rc = write(2, "execl failed.\n", 14);
 		(void) rc; /* shut clang scan-build up. */
 		_exit(1);
 	}
+	free_argv(ssgl_argv);
 	free(ssgl_server);
 }
 
@@ -88,6 +112,8 @@ static char **build_multiverse_argv(char *multiverse_server)
 	if (options.snis_multiverse.has_fixed_port_number)
 		argc += 2;
 	if (options.snis_server.has_port_range)
+		argc += 2;
+	if (options.bind_addr[0] != '\0')
 		argc += 2;
 
 	argv = calloc(argc, sizeof(char *));
@@ -106,6 +132,10 @@ static char **build_multiverse_argv(char *multiverse_server)
 	if (options.snis_server.has_port_range) {
 		argv[i++] = strdup("--snis-server-portrange");
 		argv[i++] = strdup(options.snis_server.port_range);
+	}
+	if (options.bind_addr[0] != '\0') {
+		argv[i++] = strdup("--bind");
+		argv[i++] = strdup(options.bind_addr);
 	}
 	/* We don't need to pass snis_server.NAT_ghetto_mode to multiverse
 	 * because any snis_servers that multiverse starts will be able to reach
@@ -141,6 +171,8 @@ static char **build_snis_server_argv(char *server)
 		argc += 1;
 	if (options.snis_server.enable_enscript)
 		argc += 1;
+	if (options.bind_addr[0] != '\0')
+		argc += 2;
 
 	argv = calloc(argc, sizeof(char *));
 
@@ -161,6 +193,10 @@ static char **build_snis_server_argv(char *server)
 		argv[i++] = strdup("-g");
 	if (options.snis_server.enable_enscript)
 		argv[i++] = strdup("-e");
+	if (options.bind_addr[0] != '\0') {
+		argv[i++] = strdup("--bind");
+		argv[i++] = strdup(options.bind_addr);
+	}
 
 	argv[i++] = strdup("-l");
 	argv[i++] = strdup(options.lobbyhost);
