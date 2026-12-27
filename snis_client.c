@@ -11018,19 +11018,18 @@ static void *connect_to_gameserver_thread(__attribute__((unused)) void *arg)
 			gameserver_sock = -1;
 			goto error;
 		}
+		snis_net_close(gameserver_sock);
+		gameserver_sock = -1;
+		snis_scram_memzero(expected_server_sig, sizeof(expected_server_sig));
+		pthread_mutex_lock(&to_server_queue_event_mutex);
 		strlcpy(switch_server_location_string, res.resident_solarsystem,
 			sizeof(switch_server_location_string));
 		uppercase(switch_server_location_string);
 		switch_warp_gate_number = 255;
 		switch_with_redirection = 1;
-		pthread_mutex_lock(&to_server_queue_event_mutex);
-		switched_server2 = 1;
+		quickstartmode = 0;
+		switched_server = 1;
 		pthread_mutex_unlock(&to_server_queue_event_mutex);
-		snis_net_close(gameserver_sock);
-		gameserver_sock = -1;
-		lobby_selected_server = -1;
-		displaymode = DISPLAYMODE_LOBBYSCREEN;
-		snis_scram_memzero(expected_server_sig, sizeof(expected_server_sig));
 		return NULL;
 	}
 
@@ -27263,7 +27262,16 @@ int advance_game(void)
 		/* this is a hack */
 		switched_server2 = switched_server;
 		switched_server = -1;
-		displaymode_before_switch = displaymode;
+		connected_to_gameserver = 0;
+		lobby_selected_server = -1;
+		if (switch_with_redirection) {
+			displaymode_before_switch = -1;
+			strlcpy(connecting_to_server_msg,
+				"REDIRECTING TO SERVER...",
+				sizeof(connecting_to_server_msg));
+		} else {
+			displaymode_before_switch = displaymode;
+		}
 		displaymode = DISPLAYMODE_LOBBYSCREEN;
 	}
 	pthread_mutex_unlock(&to_server_queue_event_mutex);
