@@ -169,6 +169,13 @@ static struct bridge_info {
 } ship[MAX_BRIDGES];
 int nbridges = 0;
 
+static time_t ship_last_activity_sec(const struct bridge_info *b)
+{
+	if (b->last_update_time.tv_sec > b->last_save_time.tv_sec)
+		return b->last_update_time.tv_sec;
+	return b->last_save_time.tv_sec;
+}
+
 /* After 2 days, we assume you aren't resuming a session so do not
  * enforce that you join the "correct" snis_server.
  */
@@ -1369,6 +1376,8 @@ static int handle_auth_finish(struct starsystem_info *ss)
 	}
 
 	if (mode == SNISMV_AUTH_MODE_REGISTER) {
+		struct timeval tv;
+
 		if (lookup_ship_by_key(pending.ship_key) >= 0) {
 			pthread_mutex_unlock(&data_mutex);
 			send_mv_auth_result(ss, req_id, SNISMV_AUTH_RESULT_ERROR,
@@ -1395,6 +1404,9 @@ static int handle_auth_finish(struct starsystem_info *ss)
 			sizeof(ship[idx].starsystem_name));
 		strlcpy(ship[idx].entity.sdata.name, pending.shipname,
 			sizeof(ship[idx].entity.sdata.name));
+		(void) gettimeofday(&tv, NULL);
+		ship[idx].last_update_time = tv;
+		ship[idx].last_save_time = tv;
 		if (save_bridge_info(&ship[idx]) != 0) {
 			memset(&ship[idx], 0, sizeof(ship[idx]));
 			pthread_mutex_unlock(&data_mutex);
@@ -1442,7 +1454,7 @@ static int handle_auth_finish(struct starsystem_info *ss)
 			return 0;
 		}
 		(void) gettimeofday(&tv, NULL);
-		diff = tv.tv_sec - ship[idx].last_save_time.tv_sec;
+		diff = tv.tv_sec - ship_last_activity_sec(&ship[idx]);
 		if (strcmp(ship[idx].starsystem_name, ss->starsystem_name) != 0 &&
 		    pending.verify_solarsystem &&
 		    ship[idx].starsystem_name[0] != '\0' &&
@@ -1456,6 +1468,9 @@ static int handle_auth_finish(struct starsystem_info *ss)
 						server_sig, resident);
 			return 0;
 		}
+		strlcpy(ship[idx].starsystem_name, ss->starsystem_name,
+			sizeof(ship[idx].starsystem_name));
+		ship[idx].last_update_time = tv;
 		pthread_mutex_unlock(&data_mutex);
 		snis_scram_memzero(&pending, sizeof(pending));
 		send_mv_auth_result(ss, req_id, SNISMV_AUTH_RESULT_OK, 0,
@@ -2137,7 +2152,9 @@ static void checkpoint_data(void)
 	pthread_mutex_lock(&data_mutex);
 	for (i = 0; i < nbridges; i++) {
 		/* Only save the bridge data if there is actually new data to save */
-		if (ship[i].last_update_time.tv_sec > ship[i].last_save_time.tv_sec) {
+		if (ship[i].last_update_time.tv_sec > ship[i].last_save_time.tv_sec ||
+		    (ship[i].last_update_time.tv_sec == ship[i].last_save_time.tv_sec &&
+		     ship[i].last_update_time.tv_usec > ship[i].last_save_time.tv_usec)) {
 			save_bridge_info(&ship[i]);
 			ship[i].last_save_time = ship[i].last_update_time;
 		}
@@ -2545,7 +2562,7 @@ static void wrangle_snis_server_processes(void)
 		time_t diff;
 		struct timeval now;
 		(void) gettimeofday(&now, NULL);
-		diff = now.tv_sec - ship[i].last_save_time.tv_sec;
+		diff = now.tv_sec - ship_last_activity_sec(&ship[i]);
 
 		/* Don't start server just because a bridge was there several days ago. */
 		if (diff > session_resume_limit)
