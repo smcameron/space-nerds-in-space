@@ -57,6 +57,14 @@ GLOBAL void entity_set_mesh(struct entity *e, struct mesh *m);
 GLOBAL struct mesh *entity_get_low_poly_mesh(struct entity *e);
 GLOBAL void entity_set_low_poly_mesh(struct entity *e, struct mesh *m);
 GLOBAL void render_entities(struct entity_context *cx);
+
+/* Have something other than graph_dev draw this context's entities, and its sky.  render_entities()
+ * calls it with every visible entity's position, mesh and screen coordinates brought up to date, and
+ * their indices in near_to_far_entity_depth[]: in no order, and in view or not, since what is out of
+ * view may still cast a shadow into it.  If it returns anything but 0 it has drawn nothing, is not
+ * asked again, and graph_dev draws them after all.  NULL is graph_dev alone. */
+GLOBAL void entity_context_set_scene_renderer(struct entity_context *cx,
+				int (*renderer)(struct entity_context *cx));
 GLOBAL void render_line(struct entity_context *cx, float x1, float y1, float z1, float x2, float y2, float z2);
 GLOBAL void render_skybox(struct entity_context *cx);
 GLOBAL void camera_set_pos(struct entity_context *cx, float x, float y, float z);

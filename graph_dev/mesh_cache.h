@@ -89,6 +89,11 @@ struct vertex_wireframe_line_buffer_data {
 };
 
 struct mesh_gl_info {
+	/* The HDR renderer's own copy, if it has drawn this mesh, and a count of how many times the
+	 * mesh has been uploaded, by which that copy can tell it is stale.  See hdr/hdr_renderer.c. */
+	void *hdr;
+	unsigned int generation;
+
 	/* common buffer to hold vertex positions */
 	GLuint vertex_buffer;
 
@@ -114,6 +119,9 @@ struct mesh_gl_info {
 	GLuint particle_vertex_buffer;
 	GLuint particle_index_buffer;
 };
+
+/* Frees a mesh_gl_info's hdr.  NULL until there is an HDR renderer to set it. */
+extern void (*mesh_gl_info_free_hdr)(void *hdr);
 
 /* load/reload an array buffer using stream draw if it is being overwritten */
 #define LOAD_BUFFER(buffer_type, buffer_id, buffer_size, buffer_data) \

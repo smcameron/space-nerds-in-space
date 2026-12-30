@@ -4515,6 +4515,49 @@ void graph_dev_draw_star_field(struct entity_context *cx, const struct mat44 *ma
 }
 #endif
 
+unsigned int graph_dev_skybox_texture(void)
+{
+	if (skybox_shader.cube_texture_id == 0 || !graph_dev_texture_ready(skybox_shader.cube_texture_id))
+		return 0;
+	return skybox_shader.cube_texture_id;
+}
+
+void graph_dev_get_gravitational_lenses(float direction[][3], float params[][3])
+{
+	memcpy(direction, gravitational_lens_dir, sizeof(gravitational_lens_dir));
+	memcpy(params, gravitational_lens_params, sizeof(gravitational_lens_params));
+}
+
+int graph_dev_antialiases(void)
+{
+	return (msaa.fbo != 0 && sgc.fbo_3d == msaa.fbo) ||
+		(draw_smaa && post_target0.fbo != 0 && sgc.fbo_3d == post_target0.fbo);
+}
+
+void graph_dev_begin_other_renderer(unsigned int *fbo, int *x, int *y, int *width, int *height)
+{
+	draw_vertex_buffer_2d();
+	enable_3d_viewport();
+	*fbo = sgc.fbo_3d;
+	*x = sgc.vp_x_3d;
+	*y = sgc.vp_y_3d;
+	*width = sgc.vp_width_3d;
+	*height = sgc.vp_height_3d;
+}
+
+void graph_dev_end_other_renderer(void)
+{
+	int i;
+
+	for (i = ARRAYSIZE(sgc.texture_unit_bind) - 1; i >= 0; i--) {
+		glActiveTexture(GL_TEXTURE0 + i);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+		sgc.texture_unit_bind[i] = 0;
+	}
+	sgc.texture_unit_active = 0;
+}
+
 void graph_dev_draw_skybox(const struct mat44 *mat_vp)
 {
 	if (!graph_dev_texture_ready(skybox_shader.cube_texture_id))

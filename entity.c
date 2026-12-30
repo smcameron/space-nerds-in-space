@@ -704,6 +704,8 @@ void render_line(struct entity_context *cx, float x1, float y1, float z1, float 
 
 void render_skybox(struct entity_context *cx)
 {
+	if (cx->scene_renderer)
+		return;		/* it draws the sky with the entities */
 	graph_dev_draw_skybox(&cx->camera.frustum.vp_matrix_no_translate);
 }
 
@@ -1369,6 +1371,47 @@ static void render_shadow_map(struct entity_context *cx)
 	graph_dev_shadow_map_end();
 }
 
+void entity_context_set_scene_renderer(struct entity_context *cx,
+				int (*renderer)(struct entity_context *cx))
+{
+	cx->scene_renderer = renderer;
+}
+
+/* Bring every entity up to date and list the visible ones for a scene renderer. */
+static void prepare_entities_for_scene_renderer(struct entity_context *cx)
+{
+	struct camera_info *c = &cx->camera;
+	int j, n = snis_object_pool_highest_object(cx->entity_pool);
+
+	cx->nnear_to_far_entity_depth = 0;
+	cx->nfar_to_near_entity_depth = 0;
+	for (j = 0; j <= n; j++) {
+		struct entity *e = &cx->entity_list[j];
+		float max_scale, pixels, threshold;
+
+		if (!snis_object_pool_is_allocated(cx->entity_pool, j) || !e->m)
+			continue;
+		update_entity_child_state(e);
+		e->onscreen = 0;
+		if (!e->visible)
+			continue;
+		max_scale = vec3_cwise_max(&e->scale);
+		if (max_scale == 0.0f)
+			continue;
+		e->dist3dsqrd = dist3dsqrd(c->x - e->x, c->y - e->y, c->z - e->z);
+		if (sphere_in_frustum(&c->frustum, e->x, e->y, e->z, e->m->radius * max_scale)) {
+			transform_point_in_frustum(cx, &c->frustum, e->x, e->y, e->z, &e->sx, &e->sy);
+			e->onscreen = e->sx >= 0 && e->sy >= 0;
+		}
+		pixels = c->yvpixels * e->m->radius * max_scale / tan(c->angle_of_view * 0.5) /
+				sqrt(e->dist3dsqrd);
+		threshold = e->low_poly->low_poly_pixel_threshold > 0.0f ?
+				e->low_poly->low_poly_pixel_threshold : cx->hi_lo_poly_pixel_threshold;
+		e->m = pixels < threshold ? e->low_poly : e->high_poly;
+		cx->near_to_far_entity_depth[cx->nnear_to_far_entity_depth++] = j;
+	}
+}
+
 void render_entities(struct entity_context *cx)
 {
 	int j, k, n;
@@ -1379,7 +1422,8 @@ void render_entities(struct entity_context *cx)
 	calculate_camera_transform(cx);
 
 	/* Render the shadow map before drawing the scene so lit shaders can sample it. */
-	render_shadow_map(cx);
+	if (!cx->scene_renderer)
+		render_shadow_map(cx);
 
 #if SPACEDUST
 	/* see if the space dust have wandered outside of our immediate area */
@@ -1422,6 +1466,13 @@ void render_entities(struct entity_context *cx)
 		cx->star_field_have_last_camera = 1;
 	}
 #endif
+
+	if (cx->scene_renderer) {
+		prepare_entities_for_scene_renderer(cx);
+		if (cx->scene_renderer(cx) == 0)
+			return;
+		cx->scene_renderer = NULL;
+	}
 
 	/* For better depth buffer precision do the draw in multiple (two) passes based on the
 	 * dynamic range of near/far, and clear the depth buffer between passes. A good rule of

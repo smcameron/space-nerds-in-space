@@ -29,6 +29,8 @@
 #include "snis_profile.h"
 #include "mesh_cache.h"
 
+void (*mesh_gl_info_free_hdr)(void *hdr);
+
 void mesh_graph_dev_cleanup(struct mesh *m)
 {
 	PROFILE_ZONE_START("mesh_graph_dev_cleanup");
@@ -45,6 +47,8 @@ void mesh_graph_dev_cleanup(struct mesh *m)
 		glDeleteBuffers(1, &ptr->particle_vertex_buffer);
 		glDeleteBuffers(1, &ptr->particle_index_buffer);
 
+		if (ptr->hdr && mesh_gl_info_free_hdr)
+			mesh_gl_info_free_hdr(ptr->hdr);
 		free(ptr);
 		m->graph_ptr = 0;
 	}
@@ -61,6 +65,7 @@ void mesh_graph_dev_init(struct mesh *m)
 		memset(ptr, 0, sizeof(*ptr));
 		m->graph_ptr = ptr;
 	}
+	ptr->generation++;
 
 	if (m->geometry_mode == MESH_GEOMETRY_TRIANGLES) {
 		/* setup the triangle mesh buffers */

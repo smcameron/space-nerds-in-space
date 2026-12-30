@@ -128,6 +128,18 @@ extern void graph_dev_set_shade_ambient_ramp(float lo, float hi, float floor);
 extern void graph_dev_get_shade_ambient_ramp(float *lo, float *hi, float *floor);
 extern float graph_dev_get_shadow_blend(void);
 
+/* For another renderer drawing the 3D view in graph_dev's place, in the same GL context.  Desktop
+ * OpenGL only.  begin says which framebuffer the 3D view goes to and which part of it; end tells
+ * graph_dev that what it remembers of the GL state no longer holds. */
+extern void graph_dev_begin_other_renderer(unsigned int *fbo, int *x, int *y, int *width, int *height);
+extern void graph_dev_end_other_renderer(void);
+/* The skybox's texture, 0 until it is loaded. */
+extern unsigned int graph_dev_skybox_texture(void);
+/* The lenses last set, as the shaders take them: MAX_GRAVITATIONAL_LENSES of each. */
+extern void graph_dev_get_gravitational_lenses(float direction[][3], float params[][3]);
+/* Will graph_dev antialias the 3D view itself? */
+extern int graph_dev_antialiases(void);
+
 #define GRAPH_DEV_RENDER_FAR_TO_NEAR 0
 #define GRAPH_DEV_RENDER_NEAR_TO_FAR 1
 extern int graph_dev_entity_render_order(struct entity *e);

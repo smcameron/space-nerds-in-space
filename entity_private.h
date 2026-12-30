@@ -87,6 +87,7 @@ struct camera_info {
 };
 
 struct entity_context {
+	int (*scene_renderer)(struct entity_context *cx); /* see entity_context_set_scene_renderer() */
 	struct snis_object_pool *entity_pool;
 	struct entity *entity_list; /* array, [maxobjs] */
 	int maxobjs;
