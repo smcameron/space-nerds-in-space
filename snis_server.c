@@ -4384,6 +4384,23 @@ static int projectile_collides(double x1, double y1, double z1,
 	return moving_spheres_intersection(&s1, (float) r1, &v1, &s2, (float) r2, &v2, 1.0f, time);
 }
 
+/* Where a torpedo or laser bolt hit something, for clients to draw it on the side that it came from.  In a
+ * tenth of a second it goes farther than most ships are long, so when it is found to have hit it may be
+ * past the middle: go back along its way by more than that. */
+static void calculate_impact_point(const struct snis_entity *shot, const struct snis_entity *target,
+				double delta_t, double *x, double *y, double *z)
+{
+	const double back = 100.0; /* server doesn't know radius */
+	double vx = shot->vx - target->vx, vy = shot->vy - target->vy, vz = shot->vz - target->vz;
+	double speed = sqrt(vx * vx + vy * vy + vz * vz);
+
+	if (speed > 0.0)
+		delta_t -= back / speed;
+	*x = shot->x + vx * delta_t;
+	*y = shot->y + vy * delta_t;
+	*z = shot->z + vz * delta_t;
+}
+
 static void do_collision_impulse(struct snis_entity *player, struct snis_entity *object);
 static void block_add_to_naughty_list(struct snis_entity *o, uint32_t id);
 static void spacemonster_set_antagonist(struct snis_entity *o, uint32_t id);
@@ -4656,10 +4673,7 @@ static void torpedo_collision_detection(void *context, void *entity)
 	schedule_callback2(event_callback, &callback_schedule,
 				"object-hit-event", t->id, (double) o->tsd.torpedo.ship_id);
 
-	/* calculate impact point */
-	ix = o->x + o->vx * delta_t;
-	iy = o->y + o->vy * delta_t;
-	iz = o->z + o->vz * delta_t;
+	calculate_impact_point(o, t, delta_t, &ix, &iy, &iz);
 	/* not sure this time stuff is quite correct, may need universe_absolute_time
 	 * as part of the calculation of impact_fractional_time
 	 */
@@ -4933,10 +4947,7 @@ static void laser_collision_detection(void *context, void *entity)
 				t->x, t->y, t->z, t->vx, t->vy, t->vz, 0.5 * tolerance, &delta_t))
 		return;
 
-	/* Calculate impact point */
-	ix = o->x + o->vx * delta_t;
-	iy = o->y + o->vy * delta_t;
-	iz = o->z + o->vz * delta_t;
+	calculate_impact_point(o, t, delta_t, &ix, &iy, &iz);
 	/* not sure this time stuff is quite correct, may need universe_absolute_time
 	 * as part of the calculation of impact_fractional_time
 	 */
