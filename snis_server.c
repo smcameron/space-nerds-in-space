@@ -5306,7 +5306,10 @@ static void spacemonster_collision_process(void *context, void *entity)
 		 * Ship interactions happen in ship collision processing functions.
 		 */
 		if (o->tsd.spacemonster.ship_dist >= 0.0) {
-			if (o->tsd.spacemonster.ship_dist < spacemonster_aggro_radius &&
+			float notices = o->tsd.spacemonster.mode == SPACEMONSTER_MODE_SLEEP ?
+					SPACEMONSTER_WAKING_RADIUS : spacemonster_aggro_radius;
+
+			if (o->tsd.spacemonster.ship_dist < notices &&
 				snis_randn(1000) < 200) {
 				if (o->tsd.spacemonster.health > 100) {
 					if (o->tsd.spacemonster.anger < 255)
@@ -5618,6 +5621,9 @@ static void spacemonster_move(struct snis_entity *o)
 		if (o->tsd.spacemonster.mode != SPACEMONSTER_MODE_EAT)
 			o->tsd.spacemonster.decision_age = 0;
 		o->tsd.spacemonster.mode = SPACEMONSTER_MODE_EAT;
+	} else if (o->tsd.spacemonster.nearest_spacemonster == (uint32_t) -1) {
+		/* Nothing presses, and there is nobody to play with */
+		o->tsd.spacemonster.mode = SPACEMONSTER_MODE_SLEEP;
 	} else {
 		if (o->tsd.spacemonster.mode != SPACEMONSTER_MODE_PLAY)
 			o->tsd.spacemonster.decision_age = 0;
@@ -5636,6 +5642,11 @@ static void spacemonster_move(struct snis_entity *o)
 		break;
 	case SPACEMONSTER_MODE_PLAY:
 		spacemonster_play(o);
+		break;
+	case SPACEMONSTER_MODE_SLEEP: /* Drift. */
+		o->tsd.spacemonster.dvx = 0;
+		o->tsd.spacemonster.dvy = 0;
+		o->tsd.spacemonster.dvz = 0;
 		break;
 	default:
 		if (snis_randn(1000) < 50) {

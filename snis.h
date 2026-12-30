@@ -919,8 +919,10 @@ struct spacemonster_data {
 #define SPACEMONSTER_MODE_FIGHT 1
 #define SPACEMONSTER_MODE_EAT 2
 #define SPACEMONSTER_MODE_PLAY 3
+#define SPACEMONSTER_MODE_SLEEP 4
 #define SPACEMONSTER_FLEE_DIST 2000.0
 #define SPACEMONSTER_AGGRO_RADIUS 6000.0
+#define SPACEMONSTER_WAKING_RADIUS 1500.0	/* as far as it notices a ship in its sleep */
 #define SPACEMONSTER_COLLISION_RADIUS 200.0
 	int movement_countdown;
 	uint8_t mode;
