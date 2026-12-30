@@ -1091,6 +1091,7 @@ struct turret_data {
 #ifdef SNIS_SERVER_DATA
 	uint8_t fire_countdown;
 	uint8_t fire_countdown_reset_value;
+	uint8_t mount; /* which of its ship's hard points it is on */
 	double dx, dy, dz; /* offset position from parent, used only server side */
 	float elevation_lower_limit, elevation_upper_limit; /* radians */
 	float azimuth_lower_limit, azimuth_upper_limit;

@@ -93,7 +93,6 @@ static int parse_float_tuple_field(float *v, int n, char *filename, char *line, 
 
 /* A hard point as written in ship_types.txt: unscaled model units and degrees */
 struct hard_point_spec {
-	int present;
 	float pos[3];
 	float forward[3];
 	float up[3];
@@ -114,7 +113,7 @@ static void init_hard_point_spec(struct hard_point_spec *s)
 
 /* Convert a hard point spec into a struct hard_point: scale the position, convert degrees to
  * radians, and make forward and up an orthonormal pair (up is adjusted to be perpendicular to
- * forward).  Returns 0 on success, 1 if the spec is unusable, in which case hp->present is 0.
+ * forward).  Returns 0 on success, 1 if the spec is unusable, in which case hp is all 0.
  */
 static int finish_hard_point(struct hard_point_spec *s, float scale, struct hard_point *hp,
 				char *class, char *filename, int linecount)
@@ -123,8 +122,6 @@ static int finish_hard_point(struct hard_point_spec *s, float scale, struct hard
 	int i;
 
 	memset(hp, 0, sizeof(*hp));
-	if (!s->present)
-		return 0;
 
 	len = sqrtf(s->forward[0] * s->forward[0] + s->forward[1] * s->forward[1] +
 			s->forward[2] * s->forward[2]);
@@ -167,7 +164,6 @@ static int finish_hard_point(struct hard_point_spec *s, float scale, struct hard
 	hp->elevation_upper_limit = s->elevation[1] * M_PI / 180.0;
 	hp->azimuth_lower_limit = s->azimuth[0] * M_PI / 180.0;
 	hp->azimuth_upper_limit = s->azimuth[1] * M_PI / 180.0;
-	hp->present = 1;
 	return 0;
 }
 
@@ -198,7 +194,9 @@ struct ship_type_entry *snis_read_ship_types(char *filename, int *count)
 	float scrap_value = DEFAULT_SCRAP_VALUE;
 	int decimation_factor = DEFAULT_SHIP_DECIMATION_FACTOR;
 	int min_tris = DEFAULT_SHIP_MIN_TRIS;
-	struct hard_point_spec hps;
+	struct hard_point_spec hps[MAX_HARD_POINTS + 1]; /* the last takes those that are too many */
+	struct hard_point_spec *hp = &hps[0];
+	int nhps = 0;
 	int in_hard_point = 0;
 
 	nalloced = 30;
@@ -234,7 +232,6 @@ struct ship_type_entry *snis_read_ship_types(char *filename, int *count)
 	axis[2] = '\0';
 	axis[3] = '\0';
 	nrots = 0;
-	init_hard_point_spec(&hps);
 
 	while (!feof(f)) {
 		x = fgets(line, sizeof(line) - 1, f);
@@ -271,19 +268,19 @@ struct ship_type_entry *snis_read_ship_types(char *filename, int *count)
 				if (has_prefix("}", line))
 					in_hard_point = 0;
 				else if (has_prefix("position:", line))
-					errorcount += parse_float_tuple_field(hps.pos, 3,
+					errorcount += parse_float_tuple_field(hp->pos, 3,
 								filename, line, linecount);
 				else if (has_prefix("forward:", line))
-					errorcount += parse_float_tuple_field(hps.forward, 3,
+					errorcount += parse_float_tuple_field(hp->forward, 3,
 								filename, line, linecount);
 				else if (has_prefix("up:", line))
-					errorcount += parse_float_tuple_field(hps.up, 3,
+					errorcount += parse_float_tuple_field(hp->up, 3,
 								filename, line, linecount);
 				else if (has_prefix("elevation:", line))
-					errorcount += parse_float_tuple_field(hps.elevation, 2,
+					errorcount += parse_float_tuple_field(hp->elevation, 2,
 								filename, line, linecount);
 				else if (has_prefix("azimuth:", line))
-					errorcount += parse_float_tuple_field(hps.azimuth, 2,
+					errorcount += parse_float_tuple_field(hp->azimuth, 2,
 								filename, line, linecount);
 				else {
 					fprintf(stderr, "Error at line %d in %s: '%s'\n",
@@ -319,17 +316,18 @@ struct ship_type_entry *snis_read_ship_types(char *filename, int *count)
 			axis[2] = '\0';
 			axis[3] = '\0';
 			nrots = 0;
-			init_hard_point_spec(&hps);
+			nhps = 0;
 			continue;
 		} else if (has_prefix("hard point {", line)) {
-			if (hps.present) {
-				fprintf(stderr,
-					"%s:%d: only one hard point per ship type is supported, using the last one\n",
-					filename, linecount);
+			hp = &hps[nhps];
+			if (nhps < MAX_HARD_POINTS) {
+				nhps++;
+			} else {
+				fprintf(stderr, "%s:%d: more than %d hard points for a ship type, ignoring this one\n",
+					filename, linecount, MAX_HARD_POINTS);
 				errorcount++;
-				init_hard_point_spec(&hps);
 			}
-			hps.present = 1;
+			init_hard_point_spec(hp);
 			in_hard_point = 1;
 		} else if (has_prefix("class:", line)) {
 			strlcpy(class, get_field(line), sizeof(class));
@@ -460,8 +458,15 @@ struct ship_type_entry *snis_read_ship_types(char *filename, int *count)
 			st[n].scrap_value = scrap_value;
 			st[n].decimation_factor = decimation_factor;
 			st[n].min_tris = min_tris;
-			errorcount += finish_hard_point(&hps, SHIP_MESH_SCALE * extra_scaling,
-						&st[n].hard_point, class, filename, linecount);
+			memset(st[n].hard_point, 0, sizeof(st[n].hard_point));
+			st[n].nhard_points = 0;
+			for (i = 0; i < nhps; i++) {
+				if (finish_hard_point(&hps[i], SHIP_MESH_SCALE * extra_scaling,
+						&st[n].hard_point[st[n].nhard_points], class, filename, linecount))
+					errorcount++;
+				else
+					st[n].nhard_points++;
+			}
 
 			st[n].nrotations = nrots;
 			for (i = 0; i < nrots; i++) {
@@ -523,19 +528,19 @@ int main(int argc, char *argv[])
 	}
 	fprintf(stderr, "Read %d ship types\n", count);
 	for (int i = 0; i < count; i++) {
-		struct hard_point *hp = &ste[i].hard_point;
+		for (int j = 0; j < ste[i].nhard_points; j++) {
+			struct hard_point *hp = &ste[i].hard_point[j];
 
-		if (!hp->present)
-			continue;
-		fprintf(stderr, "%s hard point: pos (%g, %g, %g) forward (%g, %g, %g) up (%g, %g, %g)\n",
-			ste[i].class, hp->pos.v.x, hp->pos.v.y, hp->pos.v.z,
-			hp->forward.v.x, hp->forward.v.y, hp->forward.v.z,
-			hp->up.v.x, hp->up.v.y, hp->up.v.z);
-		fprintf(stderr, "    elevation %g to %g, azimuth %g to %g degrees\n",
-			hp->elevation_lower_limit * 180.0 / M_PI,
-			hp->elevation_upper_limit * 180.0 / M_PI,
-			hp->azimuth_lower_limit * 180.0 / M_PI,
-			hp->azimuth_upper_limit * 180.0 / M_PI);
+			fprintf(stderr, "%s hard point: pos (%g, %g, %g) forward (%g, %g, %g) up (%g, %g, %g)\n",
+				ste[i].class, hp->pos.v.x, hp->pos.v.y, hp->pos.v.z,
+				hp->forward.v.x, hp->forward.v.y, hp->forward.v.z,
+				hp->up.v.x, hp->up.v.y, hp->up.v.z);
+			fprintf(stderr, "    elevation %g to %g, azimuth %g to %g degrees\n",
+				hp->elevation_lower_limit * 180.0 / M_PI,
+				hp->elevation_upper_limit * 180.0 / M_PI,
+				hp->azimuth_lower_limit * 180.0 / M_PI,
+				hp->azimuth_upper_limit * 180.0 / M_PI);
+		}
 	}
 	for (int i = 0; i < count; i++) {
 		if (ste[i].decimation_factor < 1 || ste[i].min_tris < 1) {
@@ -575,12 +580,27 @@ int main(int argc, char *argv[])
 			"	class: TEST_DEFAULT\n"
 			"	model file: test2.stl\n"
 			"	toughness: 0.5\n"
-			"}\n");
+			"}\n"
+			"ship type {\n"
+			"	class: TEST_HARD_POINTS\n"
+			"	model file: test3.stl\n"
+			"	toughness: 0.5\n"
+			"	hard point {\n		position: 2 0 0\n	}\n"
+			"	hard point {\n		forward: 0 0 0\n	}\n"
+			"	hard point {\n		position: 0 0 4\n		azimuth: -90 90\n	}\n"
+			"}\n"
+			"ship type {\n"
+			"	class: TEST_TOO_MANY\n"
+			"	model file: test4.stl\n"
+			"	toughness: 0.5\n");
+		for (int i = 0; i < MAX_HARD_POINTS + 2; i++)
+			fprintf(tf, "	hard point {\n		position: %d 0 0\n	}\n", i + 1);
+		fprintf(tf, "}\n");
 		fclose(tf);
 		ste = snis_read_ship_types(tmpname, &count);
 		unlink(tmpname);
-		if (!ste || count != 2) {
-			fprintf(stderr, "Expected 2 test ship types, got %d\n", count);
+		if (!ste || count != 4) {
+			fprintf(stderr, "Expected 4 test ship types, got %d\n", count);
 			exit(1);
 		}
 		if (ste[0].decimation_factor != 4 || ste[0].min_tris != 128) {
@@ -592,6 +612,24 @@ int main(int argc, char *argv[])
 		    ste[1].min_tris != DEFAULT_SHIP_MIN_TRIS) {
 			fprintf(stderr, "TEST_DEFAULT mismatch: decimation_factor=%d min_tris=%d\n",
 				ste[1].decimation_factor, ste[1].min_tris);
+			exit(1);
+		}
+		if (ste[0].nhard_points != 0 || ste[1].nhard_points != 0 || ste[1].hard_point[0].pos.v.x != 0.0f) {
+			fprintf(stderr, "Hard points on a ship type that has none\n");
+			exit(1);
+		}
+		/* The middle one of the three has no direction, and so is left out */
+		if (ste[2].nhard_points != 2 || ste[2].hard_point[0].pos.v.x != 2.0f * SHIP_MESH_SCALE ||
+			ste[2].hard_point[1].pos.v.z != 4.0f * SHIP_MESH_SCALE ||
+			ste[2].hard_point[1].pos.v.x != 0.0f ||
+			ste[2].hard_point[0].azimuth_upper_limit < 9.0f ||
+			ste[2].hard_point[1].azimuth_upper_limit > 1.6f) {
+			fprintf(stderr, "TEST_HARD_POINTS mismatch: %d hard points\n", ste[2].nhard_points);
+			exit(1);
+		}
+		if (ste[3].nhard_points != MAX_HARD_POINTS ||
+			ste[3].hard_point[MAX_HARD_POINTS - 1].pos.v.x != MAX_HARD_POINTS * SHIP_MESH_SCALE) {
+			fprintf(stderr, "TEST_TOO_MANY mismatch: %d hard points\n", ste[3].nhard_points);
 			exit(1);
 		}
 		snis_free_ship_type(ste, count);

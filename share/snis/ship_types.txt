@@ -28,8 +28,9 @@
 # substituted for the "extension" of the filename.
 # if thrust attach is "!", then there is intentionally no thrust attach file.
 #
-# A ship type may optionally have one hard point, a place where a turret may be
-# mounted on NPC ships of that type (and where the player's turret is mounted):
+# A ship type may optionally have up to 8 hard points, places where turrets may be
+# mounted on NPC ships of that type. Each has a block of its own. An NPC ship has a
+# turret on all of them or on none. The player's turret is mounted on the first:
 #
 #	hard point {
 #		position: -4.0 5.45 0.0

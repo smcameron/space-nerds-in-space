@@ -34,8 +34,9 @@
  * up are orthonormal unit vectors in the ship's frame giving the turret's rest aim direction
  * and its azimuth axis.  The limits are in radians, measured in that rest frame.
  */
+#define MAX_HARD_POINTS 8	/* per ship type */
+
 struct hard_point {
-	int present;
 	union vec3 pos;
 	union vec3 forward;
 	union vec3 up;
@@ -67,7 +68,8 @@ struct ship_type_entry {
 	float scrap_value;
 	int decimation_factor;
 	int min_tris;
-	struct hard_point hard_point;
+	int nhard_points;
+	struct hard_point hard_point[MAX_HARD_POINTS]; /* the first is the player's, all 0 if there is none */
 };
 
 struct ship_type_entry *snis_read_ship_types(char *filename, int *count);

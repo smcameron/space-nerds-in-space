@@ -692,10 +692,9 @@ add_turret(parent_id, x, y, z, firing_interval) -- adds a turret onto the specif
   Example:
 	turret_id = add_turret(starbase_id, 100, 100, 0);
 
-add_npc_turret(ship_id) -- adds a turret onto the specified NPC ship at its model's
-	hard point, if the ship model has a hard point and the ship does not already
-	have a turret. Returns the ID of the ship's turret (newly created or already
-	present), or nil if the ship does not exist, is not an NPC ship, or has no
+add_npc_turret(ship_id) -- adds a turret onto the specified NPC ship at each of its
+	model's hard points which does not already have one. Returns the ID of the turret
+	on the first hard point (newly created or already present), or nil if the ship does not exist, is not an NPC ship, or has no
 	hard point.
 
   Example:

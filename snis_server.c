@@ -1466,7 +1466,7 @@ static void generic_move(__attribute__((unused)) struct snis_entity *o)
 }
 
 static int add_ship(int faction, int shiptype, int auto_respawn);
-static int add_npc_turret(struct snis_entity *ship);
+static int add_npc_turrets(struct snis_entity *ship);
 static void add_new_rts_unit(struct snis_entity *builder)
 {
 	float dx, dy, dz;
@@ -13701,8 +13701,8 @@ static int add_ship(int faction, int shiptype, int auto_respawn)
 		}
 	}
 	ship_registry_add_entry(&ship_registry, go[i].id, SHIP_REG_TYPE_REGISTRATION, registration);
-	if (ship_type[shiptype].hard_point.present && snis_randn(100) < npc_turret_chance)
-		add_npc_turret(&go[i]);
+	if (ship_type[shiptype].nhard_points > 0 && snis_randn(100) < npc_turret_chance)
+		add_npc_turrets(&go[i]);
 	return i;
 }
 
@@ -14531,6 +14531,7 @@ static int add_turret(int parent_id, double x, double y, double z,
 	else
 		go[i].tsd.turret.fire_countdown_reset_value = turret_fire_interval;
 	go[i].tsd.turret.turret_type = turret_type;
+	go[i].tsd.turret.mount = 0;
 	go[i].tsd.turret.ship_type = ship_type_of(parent_id);
 	go[i].tsd.turret.elevation_lower_limit = -30.0 * M_PI / 180.0;
 	go[i].tsd.turret.elevation_upper_limit = 90.0 * M_PI / 180.0;
@@ -14540,7 +14541,8 @@ static int add_turret(int parent_id, double x, double y, double z,
 	return i;
 }
 
-static int find_npc_turret(struct snis_entity *ship)
+/* The turret on a ship's hard point, by its number, or -1 */
+static int find_npc_turret(struct snis_entity *ship, int mount)
 {
 	int i;
 
@@ -14549,22 +14551,20 @@ static int find_npc_turret(struct snis_entity *ship)
 			continue;
 		if (go[i].type != OBJTYPE_TURRET)
 			continue;
-		if (go[i].tsd.turret.parent_id == ship->id)
+		if (go[i].tsd.turret.parent_id == ship->id && go[i].tsd.turret.mount == mount)
 			return i;
 	}
 	return -1;
 }
 
-static int add_npc_turret(struct snis_entity *ship)
+static int add_npc_turret(struct snis_entity *ship, int mount)
 {
-	struct hard_point *hp = &ship_type[ship->tsd.ship.shiptype].hard_point;
+	struct hard_point *hp = &ship_type[ship->tsd.ship.shiptype].hard_point[mount];
 	union vec3 right, wpos;
 	union quat rel;
 	int i;
 
-	if (!hp->present)
-		return -1;
-	i = find_npc_turret(ship);
+	i = find_npc_turret(ship, mount);
 	if (i >= 0)
 		return i;
 	vec3_cross(&right, &hp->forward, &hp->up); /* turret frame: X forward, Y up, Z right */
@@ -14575,6 +14575,7 @@ static int add_npc_turret(struct snis_entity *ship)
 			npc_turret_fire_interval, TURRET_TYPE_SHIP);
 	if (i < 0)
 		return i;
+	go[i].tsd.turret.mount = mount;
 	quat_mul(&go[i].orientation, &ship->orientation, &rel);
 	go[i].sdata.faction = ship->sdata.faction;
 	go[i].tsd.turret.elevation_lower_limit = hp->elevation_lower_limit;
@@ -14582,6 +14583,19 @@ static int add_npc_turret(struct snis_entity *ship)
 	go[i].tsd.turret.azimuth_lower_limit = hp->azimuth_lower_limit;
 	go[i].tsd.turret.azimuth_upper_limit = hp->azimuth_upper_limit;
 	return i;
+}
+
+/* Put a turret on each hard point of a ship that has none. Returns the first one, or -1. */
+static int add_npc_turrets(struct snis_entity *ship)
+{
+	int i, t, first = -1;
+
+	for (i = 0; i < ship_type[ship->tsd.ship.shiptype].nhard_points; i++) {
+		t = add_npc_turret(ship, i);
+		if (first < 0)
+			first = t;
+	}
+	return first;
 }
 
 static int l_add_npc_turret(lua_State *l)
@@ -14600,7 +14614,7 @@ static int l_add_npc_turret(lua_State *l)
 		lua_pushnil(l);
 		return 1;
 	}
-	i = add_npc_turret(&go[s]);
+	i = add_npc_turrets(&go[s]);
 	if (i < 0)
 		lua_pushnil(l);
 	else
@@ -27079,7 +27093,7 @@ static int process_request_manual_laser(struct game_client *c)
 	}
 
 	/* Calculate which way weapons is pointed, and velocity of laser. */
-	turret_pos = ship_type[ship->tsd.ship.shiptype].hard_point.pos;
+	turret_pos = ship_type[ship->tsd.ship.shiptype].hard_point[0].pos;
 	quat_rot_vec_self(&turret_pos, &ship->orientation);
 
 	quat_mul(&orientation, &ship->orientation, &ship->tsd.ship.weap_orientation);
@@ -31086,7 +31100,7 @@ static int read_ship_types(void)
 			fprintf(stderr, "%s: %s\n", path, strerror(errno));
 		return -1;
 	}
-	if (nshiptypes <= SHIP_CLASS_WOMBAT || !ship_type[SHIP_CLASS_WOMBAT].hard_point.present)
+	if (nshiptypes <= SHIP_CLASS_WOMBAT || ship_type[SHIP_CLASS_WOMBAT].nhard_points == 0)
 		fprintf(stderr,
 			"Warning: WOMBAT has no hard point in %s; player turret will sit at the origin (update your assets?)\n",
 			path);
