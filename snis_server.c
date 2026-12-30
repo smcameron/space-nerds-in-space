@@ -31134,6 +31134,20 @@ done:
 	return answer;
 }
 
+/* Returns where in go[] the named object is, or -1. */
+static int natural_language_object_index(struct snis_nl_context *ctx, char *word)
+{
+	const uint32_t id = natural_language_object_lookup(ctx, word);
+	int i;
+
+	if (id == 0xffffffff)
+		return -1;
+	pthread_mutex_lock(&universe_mutex);
+	i = lookup_by_id(id);
+	pthread_mutex_unlock(&universe_mutex);
+	return i;
+}
+
 static struct snis_nl_context *snis_nl_ctx;
 
 static void perform_natural_language_request(struct game_client *c, char *txt)
@@ -32668,10 +32682,10 @@ static void nl_navigate_pnq(struct snis_nl_context *ctx,
 	i = -1;
 	if (strcasecmp(argv[noun], "starbase") == 0) {
 		snprintf(buffer, sizeof(buffer), "SB-%02.0f", value);
-		i = natural_language_object_lookup(ctx, buffer); /* slightly racy */
+		i = natural_language_object_index(ctx, buffer); /* slightly racy */
 	} else if (strcasecmp(argv[noun], "gate") == 0) {
 		snprintf(buffer, sizeof(buffer), "WG-%02.0f", value);
-		i = natural_language_object_lookup(ctx, buffer); /* slightly racy */
+		i = natural_language_object_index(ctx, buffer); /* slightly racy */
 	} else if (strcasecmp(argv[noun], "waypoint") == 0) {
 		snprintf(buffer, sizeof(buffer), "WP-%02.0f", value);
 		wp = (int) value;
@@ -32799,10 +32813,10 @@ static void nl_set_npnq(struct snis_nl_context *ctx,
 	i = -1;
 	if (strcasecmp(argv[settowhat], "starbase") == 0) {
 		snprintf(buffer, sizeof(buffer), "SB-%02.0f", value);
-		i = natural_language_object_lookup(ctx, buffer); /* slightly racy */
+		i = natural_language_object_index(ctx, buffer); /* slightly racy */
 	} else if (strcasecmp(argv[settowhat], "gate") == 0) {
 		snprintf(buffer, sizeof(buffer), "WG-%02.0f", value);
-		i = natural_language_object_lookup(ctx, buffer); /* slightly racy */
+		i = natural_language_object_index(ctx, buffer); /* slightly racy */
 	} else if (strcasecmp(argv[settowhat], "waypoint") == 0) {
 		snprintf(buffer, sizeof(buffer), "WP-%02.0f", value);
 		wp = (int) value;
@@ -33742,10 +33756,10 @@ static void nl_target_nq(struct snis_nl_context *ctx,
 	amount = extra_data[number].number.value;
 	if (strcmp(argv[noun], "starbase") == 0) {
 		snprintf(buffer, sizeof(buffer), "SB-%02.0f", amount);
-		i = natural_language_object_lookup(ctx, buffer); /* slightly racy */
+		i = natural_language_object_index(ctx, buffer); /* slightly racy */
 	} else if (strcmp(argv[noun], "gate") == 0) {
 		snprintf(buffer, sizeof(buffer), "WG-%02.0f", amount);
-		i = natural_language_object_lookup(ctx, buffer); /* slightly racy */
+		i = natural_language_object_index(ctx, buffer); /* slightly racy */
 	} else {
 		goto target_lost;
 	}
