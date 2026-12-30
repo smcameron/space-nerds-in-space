@@ -4804,6 +4804,10 @@ static void missile_move(struct snis_entity *o)
 		desired_v.v.x = o->vx;
 		desired_v.v.y = o->vy;
 		desired_v.v.z = o->vz;
+		if (vec3_magnitude(&desired_v) < 0.001) { /* it has not moved yet: go the way it points */
+			vec3_init(&desired_v, 1.0f, 0.0f, 0.0f);
+			quat_rot_vec_self(&desired_v, &o->orientation);
+		}
 		vec3_normalize_self(&desired_v);
 		vec3_mul_self(&desired_v, missile_max_velocity);
 	}
