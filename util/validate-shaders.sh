@@ -186,6 +186,7 @@ validate_hdr "" pbr_black_hole.shader
 validate_hdr "" pbr_sun_transmittance.glsl pbr_clouds.shader
 validate_hdr "" pbr_ring.shader
 validate_hdr "" pbr_jet.shader
+validate_hdr "" pbr_tractor.shader
 validate_hdr "" pbr_gate.shader
 validate_hdr "MAX_PANELS=512 MAX_HITS=12 MAX_MOVED=128" pbr_shield.shader
 validate_hdr "" pbr_particle.shader

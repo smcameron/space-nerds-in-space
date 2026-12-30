@@ -92,7 +92,8 @@ static struct hdr_program fade_program;
 /* A window's panes: pbr_lit built with GLASS, which has a second output for the light let through. */
 static struct hdr_program glass_program;
 static struct hdr_program jet_program;	/* the races' own exhausts; pbr_jet */
-static struct mesh *jet_box;
+static struct hdr_program tractor_program;	/* and tractor beams; pbr_tractor */
+static struct mesh *jet_box;	/* for either */
 static struct hdr_program shell_program;	/* a shield's panels; pbr_shield */
 static struct hdr_program gate_program;		/* the way through a warp gate; pbr_gate */
 static float lod_fade;		/* draw_one()'s u_LodFade; 0 for none */
@@ -755,7 +756,8 @@ static int load_programs(void)
 		return -1;
 	if (smaa_init() != 0)
 		return -1;
-	if (hdr_program_load(&jet_program, "pbr_jet", NULL, "") != 0)
+	if (hdr_program_load(&jet_program, "pbr_jet", NULL, "") != 0 ||
+	    hdr_program_load(&tractor_program, "pbr_tractor", NULL, "") != 0)
 		return -1;
 	jet_box = mesh_unit_cube(1);
 	if (!jet_box)
@@ -3265,6 +3267,53 @@ static void draw_explosion(const struct gl_mesh *g, const struct material *m,
 	glEnable(GL_DEPTH_TEST);
 }
 
+/* A race's tractor beam, a volume inside a box: see pbr_tractor.shader.  The box's far faces are
+ * drawn, so that it is there from within too, and it stops at the scene's depth itself. */
+static void draw_tractor(const struct hdr_drawable *d)
+{
+	const struct hdr_tractor *b = d->tractor;
+	struct hdr_program *p = &tractor_program;
+	const struct gl_mesh *g = mesh_gl(jet_box);
+	struct mat44 model, mv, mvp;
+
+	if (!g)
+		return;
+	hdr_mat44_from_quat_pos(&model, &d->orientation, &d->pos, 1.0f);
+	mat44_product(&view_matrix, &model, &mv);
+	mat44_product(&proj_matrix, &mv, &mvp);
+	glUseProgram(p->id);
+	glUniformMatrix4fv(hdr_uniform(p, "u_MVP"), 1, GL_FALSE, &mvp.m[0][0]);
+	glUniformMatrix4fv(hdr_uniform(p, "u_MV"), 1, GL_FALSE, &mv.m[0][0]);
+	glUniform1i(hdr_uniform(p, "u_Kind"), b->kind);
+	glUniform3fv(hdr_uniform(p, "u_Color"), 1, b->color);
+	glUniform1f(hdr_uniform(p, "u_Length"), b->length);
+	glUniform1f(hdr_uniform(p, "u_Root"), b->root);
+	glUniform1f(hdr_uniform(p, "u_Radius"), b->radius);
+	glUniform1f(hdr_uniform(p, "u_Time"), b->time);
+	glUniform1f(hdr_uniform(p, "u_Seed"), b->seed);
+	glUniform1f(hdr_uniform(p, "u_Nits"), settings->weapon_nits);
+	glUniform1f(hdr_uniform(p, "u_Exposure"), exposure);
+	glUniform1f(hdr_uniform(p, "u_Pixel"), 2.0f / (proj_matrix.m[1][1] * (float) screen_h));
+	glUniform2f(hdr_uniform(p, "u_Viewport"), (float) screen_w, (float) screen_h);
+	glUniform2f(hdr_uniform(p, "u_NearFar"), pass_near, pass_far);
+	/* Its row of the view is the camera's forward negated, turned into the beam's space. */
+	glUniform3f(hdr_uniform(p, "u_Forward"), -mv.m[0][2], -mv.m[1][2], -mv.m[2][2]);
+	glUniform1i(hdr_uniform(p, "u_SceneDepth"), 2);
+	glActiveTexture(GL_TEXTURE2);
+	glBindTexture(GL_TEXTURE_2D, scene_depth_texture);
+	glActiveTexture(GL_TEXTURE0);
+	glDisable(GL_DEPTH_TEST);
+	glBlendFunc(GL_ONE, GL_ONE);
+	glCullFace(GL_FRONT);
+	glBindVertexArray(shared_vao);
+	bind_attributes(p, g);
+	glDrawArrays(GL_TRIANGLES, 0, g->nvertices);
+	glBindVertexArray(0);
+	glCullFace(GL_BACK);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	glEnable(GL_DEPTH_TEST);
+}
+
 /* A broken piece's own terms, for pbr_fire.glsl's WRECK part: the tear's, from its material, and the fire's
  * light on it, from the drawable.  Drawn two-sided, as the game draws it: a back face is the
  * inside of the hull. */
@@ -3678,6 +3727,10 @@ static void draw_one(const struct hdr_drawable *d)
 	float cube_scale = 1.0f;
 	int timed;
 
+	if (d->tractor) {
+		draw_tractor(d);
+		return;
+	}
 	if (!d->m || !drawn_here(d))
 		return;
 	if (d->m->geometry_mode == MESH_GEOMETRY_LINES || d->m->geometry_mode == MESH_GEOMETRY_POINTS) {
@@ -3998,7 +4051,7 @@ static void draw_one(const struct hdr_drawable *d)
 
 static int is_translucent(const struct hdr_drawable *d)
 {
-	return d->alpha < 1.0f || d->shield || d->gate || d->streak ||
+	return d->alpha < 1.0f || d->shield || d->gate || d->streak || d->tractor ||
 		(d->material && (d->material->type == MATERIAL_ATMOSPHERE ||
 		d->material->type == MATERIAL_BLACK_HOLE ||
 		d->material->type == MATERIAL_TEXTURED_PARTICLE ||
@@ -4169,7 +4222,7 @@ static void draw_blended(const struct hdr_scene *s)
 		key[n].dist = vec3_magnitude(&rel);
 		key[n++].index = i;
 		if ((d->material && d->material->type == MATERIAL_EXPLOSION) ||
-				(d->pbr && d->pbr->water_radius > 0.0f))
+				(d->pbr && d->pbr->water_radius > 0.0f) || d->tractor)
 			capture = 1;
 	}
 	if (capture)
@@ -4583,6 +4636,7 @@ void hdr_renderer_reload_shaders(void)
 	hdr_program_reload(&black_hole_program);
 	hdr_program_reload(&clouds_program);
 	hdr_program_reload(&jet_program);
+	hdr_program_reload(&tractor_program);
 	hdr_program_reload(&shell_program);
 	hdr_program_reload(&gate_program);
 	hdr_program_reload(&particle_program);

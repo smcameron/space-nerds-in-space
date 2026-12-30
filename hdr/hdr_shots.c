@@ -76,6 +76,12 @@
 #define BEAM_CORE_RADIUS 0.7f
 #define RACE_BEAM_CORE_RADIUS 0.4f	/* their strands have widths of their own beside it */
 #define RACE_BOLT_SIZE 0.6f		/* across, of what the table says */
+#define TRACTOR_POWER 0.35f
+#define TRACTOR_ROOT 1.6f		/* its radius at the ship */
+#define TRACTOR_LEAST 9.0f		/* and at what it holds, whose size it goes by */
+#define TRACTOR_MOST 60.0f
+#define TRACTOR_WRAP 0.6f		/* of the radius of what it holds */
+#define TRACTOR_LIGHT 0.1f
 #define BEAM_LIGHT_REACH 60.0f
 #define BEAM_LIGHT_GAIN 0.3f
 #define BEAM_SMOOTH 3.0f
@@ -125,6 +131,9 @@ static struct strip {
 	struct hdr_streak streak;
 } strip[HDR_SHOTS_MAX_DRAWABLES];
 static int nstrips;
+
+static struct hdr_tractor race_tractor[MAX_SHOTS];
+static int ntractors;
 
 static struct energy_beam beam;		/* the one being built */
 static struct energy_beam_curves *curves;
@@ -519,11 +528,65 @@ static float end_beam(struct hdr_scene *scene, const struct shot *s)
 	return length;
 }
 
+/* A race's tractor beam: as wide at its end as what is there. */
+static void add_tractor(struct hdr_scene *scene, const struct shot *s, int nthings)
+{
+	const union vec3 x = { { 1.0f, 0.0f, 0.0f } };
+	struct hdr_tractor *b = &race_tractor[ntractors];
+	struct hdr_drawable *d;
+	union vec3 end, off;
+	float held = 0.0f, along;
+	int i, c;
+
+	if (scene->ndrawables - nthings >= HDR_SHOTS_MAX_DRAWABLES - 1)
+		return;
+	vec3_mul(&end, &s->dir, s->length);
+	vec3_add_self(&end, &s->from);
+	for (i = 0; i < nthings; i++) {
+		float r;
+
+		d = &scene->drawable[i];
+		if (!d->m || d->shadow_only || d->shield || d->jet)
+			continue;
+		/* The largest thing whose middle is about there, not a part of it. */
+		r = d->m->radius * d->scale;
+		if (r > held && vec3_dist(&d->pos, &end) < TRACTOR_LEAST + 0.2f * r)
+			held = r;
+		/* It shines on what is by it, from the nearest it comes. */
+		vec3_sub(&off, &d->pos, &s->from);
+		along = fminf(fmaxf(vec3_dot(&off, &s->dir), 0.0f), 0.8f * s->length);
+		vec3_mul(&off, &s->dir, along);
+		vec3_add_self(&off, &s->from);
+		r = vec3_dist(&d->pos, &off) / BEAM_LIGHT_REACH;
+		if (r < 2.0f)
+			light(d, &off, s->look->tractor_color,
+				TRACTOR_LIGHT * (1.0f - 0.5f * r) / (1.0f + r * r), 0.5f);
+	}
+	b->kind = s->look->tractor;
+	b->length = s->length;
+	b->root = TRACTOR_ROOT;
+	b->radius = fminf(fmaxf(TRACTOR_WRAP * held, TRACTOR_LEAST), TRACTOR_MOST);
+	b->time = (float) fmod(scene->time, 3600.0);
+	b->seed = (float) (s->number % 97);
+	for (c = 0; c < 3; c++)
+		b->color[c] = TRACTOR_POWER * s->look->tractor_color[c];
+	d = &scene->drawable[scene->ndrawables++];
+	memset(d, 0, sizeof(*d));
+	d->pos = s->from;
+	quat_from_u2v(&d->orientation, &x, &s->dir, NULL);
+	d->scale = 1.0f;
+	d->alpha = 1.0f;
+	d->no_cast_shadow = 1;
+	d->tractor = b;
+	ntractors++;
+}
+
 static void add_beam(struct hdr_scene *scene, const struct shot *s, const struct beam_ribbon_view *view,
 			float pixel, int nthings)
 {
 	static const float blue[3] = { 0.12f, 0.45f, 1.0f };
-	int i, tractor = s->kind == TRACTOR, any = tractor || s->look == &weapon_looks[WEAPON_LOOK_ANY];
+	int i, tractor = s->kind == TRACTOR, any = s->look == &weapon_looks[WEAPON_LOOK_ANY];
+	const struct beam_look *look = &s->look->beam;
 	const float *color = tractor ? blue : s->look->beam_color;
 	float radius = any ? BEAM_CORE_RADIUS : RACE_BEAM_CORE_RADIUS;
 	float length = tractor ? s->length : end_beam(scene, s);
@@ -535,9 +598,9 @@ static void add_beam(struct hdr_scene *scene, const struct shot *s, const struct
 	if (any)
 		shape_arcs(tractor);
 	else
-		weapon_look_beam(&beam, s->look, length, 1.0f);
+		weapon_look_beam(&beam, look, length);
 	beam.angular_sample = BEAM_SAMPLE_PIXELS * pixel;
-	if (!any && s->look->beam.turn > 0.0f)
+	if (!any && look->turn > 0.0f)
 		beam.angular_sample *= 0.3f;	/* a wound strand has corners with fewer */
 	beam.emitter = s->from;
 	vec3_mul(&beam.impact, &s->dir, length);
@@ -552,7 +615,7 @@ static void add_beam(struct hdr_scene *scene, const struct shot *s, const struct
 	}
 	for (i = 0; i < curves->narcs; i++) {
 		const struct hdr_streak profile = { .core = 9.0f, .glow = 0.7f,
-			.sharpness = !any ? s->look->beam.sharpness[i > 0] : i == 0 ? 12.0f : 200.0f,
+			.sharpness = !any ? look->sharpness[i > 0] : i == 0 ? 12.0f : 200.0f,
 			.falloff = 40.0f, .edge_fade = 0.02f };
 
 		add_strip(scene, i, view, BEAM_SMOOTH, color, &profile);
@@ -565,6 +628,7 @@ void hdr_shots_add(struct hdr_scene *scene, int width, int height)
 	int i, nthings = scene->ndrawables;	/* that they can light */
 
 	nstrips = 0;
+	ntractors = 0;
 	if ((nshots == 0 && !any_torpedo()) || height <= 0)
 		return;
 	if (!curves) {
@@ -582,6 +646,8 @@ void hdr_shots_add(struct hdr_scene *scene, int width, int height)
 	for (i = 0; i < nshots; i++) {
 		if (shot[i].kind == BOLT)
 			add_bolt(scene, &shot[i], &view, nthings);
+		else if (shot[i].kind == TRACTOR && shot[i].look != &weapon_looks[WEAPON_LOOK_ANY])
+			add_tractor(scene, &shot[i], nthings);
 		else
 			add_beam(scene, &shot[i], &view, scene->fov / height, nthings);
 	}

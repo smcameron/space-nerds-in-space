@@ -22,6 +22,7 @@
 
 #include "quat.h"
 #include "energy_beam.h"
+#include "hdr_scene.h"
 #include "hdr_weapon_look.h"
 
 /* What a beam's strands' brightness by their width comes to, in core radii. */
@@ -38,6 +39,8 @@ const struct weapon_look weapon_looks[WEAPON_LOOKS] = {
 		.bolt_color = { 0.10f, 1.0f, 0.22f }, .beam_color = { 0.10f, 1.0f, 0.22f },
 		.bolt = { { .length = 26.0f, .radius = 0.5f, .core = 14.0f, .glow = 0.9f, .taper = 0.4f } },
 		.beam = { .strands = 1, .width = { 1.6f }, .brightness = { 1.0f }, .sharpness = { 14.0f } },
+		.tractor_color = { 0.25f, 0.60f, 1.0f },
+		.tractor = HDR_TRACTOR_SMOOTH,
 	},
 	[WEAPON_LOOK_ZARKON] = {
 		.name = "zarkon",
@@ -51,6 +54,8 @@ const struct weapon_look weapon_looks[WEAPON_LOOKS] = {
 		},
 		.beam = { .strands = 3, .width = { 0.8f, 0.8f }, .brightness = { 1.0f, 1.0f },
 			.sharpness = { 30.0f, 30.0f }, .apart = 0.95f },
+		.tractor_color = { 0.22f, 0.25f, 1.0f },
+		.tractor = HDR_TRACTOR_PRISM,
 	},
 	[WEAPON_LOOK_SCHAAZBAUT] = {
 		.name = "schaazbaut",
@@ -66,6 +71,8 @@ const struct weapon_look weapon_looks[WEAPON_LOOKS] = {
 		.beam = { .strands = 6, .width = { 1.3f, 2.6f }, .brightness = { 0.8f, 0.5f },
 			.sharpness = { 12.0f, 200.0f }, .wander = { 0.7f, 3.0f }, .apart = 0.8f,
 			.restrike = 0.05f, .flow = 20.0f, .swell = 0.7f, .swell_length = 40.0f },
+		.tractor_color = { 0.45f, 0.65f, 1.0f },
+		.tractor = HDR_TRACTOR_ARCS,
 	},
 	[WEAPON_LOOK_VEKKAZI] = {
 		.name = "vekkazi",
@@ -78,6 +85,8 @@ const struct weapon_look weapon_looks[WEAPON_LOOKS] = {
 		},
 		.beam = { .strands = 3, .width = { 0.5f, 1.0f }, .brightness = { 0.25f, 1.0f },
 			.sharpness = { 12.0f, 25.0f }, .apart = 1.5f, .turn = 0.1f, .spin = -14.0f },
+		.tractor_color = { 0.50f, 0.35f, 1.0f },
+		.tractor = HDR_TRACTOR_WOUND,
 	},
 	[WEAPON_LOOK_TOVARI] = {
 		.name = "tovari",
@@ -89,13 +98,13 @@ const struct weapon_look weapon_looks[WEAPON_LOOKS] = {
 		},
 		.beam = { .strands = 1, .width = { 2.0f }, .brightness = { 1.0f }, .sharpness = { 9.0f },
 			.flow = 60.0f, .swell = 1.5f, .swell_length = 30.0f },
+		.tractor_color = { 0.60f, 0.75f, 1.0f },
+		.tractor = HDR_TRACTOR_GRAINS,
 	},
 };
 
-void weapon_look_beam(struct energy_beam *beam, const struct weapon_look *look, float length,
-			float power)
+void weapon_look_beam(struct energy_beam *beam, const struct beam_look *b, float length)
 {
-	const struct beam_look *b = &look->beam;
 	float light = 0.0f;
 	int i;
 
@@ -125,5 +134,5 @@ void weapon_look_beam(struct energy_beam *beam, const struct weapon_look *look, 
 		light += b->brightness[other] * b->width[other] / sqrtf(b->sharpness[other] / 12.0f);
 	}
 	for (i = 0; i < b->strands; i++)
-		beam->arc[i].brightness *= power * BEAM_LIGHT / light;
+		beam->arc[i].brightness *= BEAM_LIGHT / light;
 }

@@ -119,6 +119,25 @@ struct hdr_streak {
 	float edge_fade;	/* where across the strip it starts to close to nothing */
 };
 
+/* A race's tractor beam, a volume along the drawable's x from where it is; see pbr_tractor.shader. */
+enum hdr_tractor_kind {
+	HDR_TRACTOR_SMOOTH,	/* a cone of haze with rings running back to the ship */
+	HDR_TRACTOR_PRISM,	/* three straight beams and the sheets between them */
+	HDR_TRACTOR_ARCS,	/* a cone that lightning crawls over */
+	HDR_TRACTOR_WOUND,	/* strands wound round a soft core */
+	HDR_TRACTOR_GRAINS,	/* a whirl of bright grains */
+	HDR_TRACTOR_NKINDS
+};
+
+struct hdr_tractor {
+	int kind;		/* enum hdr_tractor_kind */
+	float color[3];		/* by its power */
+	float length;
+	float root, radius;	/* how wide it is at the ship and at the far end */
+	float time;		/* seconds */
+	float seed;
+};
+
 struct mesh_slide;
 struct hdr_drawable {
 	struct mesh *m;
@@ -172,6 +191,9 @@ struct hdr_drawable {
 
 	/* A strip of light, with no material; NULL for anything else. */
 	const struct hdr_streak *streak;
+
+	/* A tractor beam, with neither mesh nor material; NULL for anything else. */
+	const struct hdr_tractor *tractor;
 
 	/* A second light, from something in the scene that is not the star: where it is, its colour
 	 * times its intensity, zero for none, and how far it wraps round, 0 an ordinary hard

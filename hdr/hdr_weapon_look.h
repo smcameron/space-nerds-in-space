@@ -32,7 +32,10 @@ struct energy_beam;
  *	Tovari		pale gold heat: a heavy shot and what trails off it, a beam that swells along
  *			its length
  *
- * The tractor beam is blue, whoever's it is, and no weapon's colour is near it. */
+ * A tractor beam is a body of haze, narrow at the ship and wide at what it holds, with its race's form
+ * in it, and what moves in it runs back toward the ship that pulls: see pbr_tractor.shader.  It is pale
+ * and cool, whoever's it is, and no weapon's colour is near it: it does no harm.
+ */
 #define WEAPON_LOOK_ANY 0	/* one for all: green bolts, red beams */
 #define WEAPON_LOOK_WALLUNNI 1
 #define WEAPON_LOOK_ZARKON 2
@@ -65,16 +68,16 @@ struct beam_look {
 
 struct weapon_look {
 	const char *name;
-	float bolt_color[3], beam_color[3];
+	float bolt_color[3], beam_color[3], tractor_color[3];
 	struct bolt_part bolt[BOLT_PARTS];
 	struct beam_look beam;
+	int tractor;		/* enum hdr_tractor_kind, but for WEAPON_LOOK_ANY */
 };
 
 extern const struct weapon_look weapon_looks[WEAPON_LOOKS];
 
-/* Gives a beam, just set to the defaults for its core's radius, a race's strands, of that much power
- * in all; not for WEAPON_LOOK_ANY. */
-void weapon_look_beam(struct energy_beam *beam, const struct weapon_look *look, float length,
-			float power);
+/* Gives a beam, just set to the defaults for its core's radius, a race's strands; not for
+ * WEAPON_LOOK_ANY's. */
+void weapon_look_beam(struct energy_beam *beam, const struct beam_look *b, float length);
 
 #endif
