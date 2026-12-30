@@ -479,7 +479,8 @@ TESTPROGS=bin/test-matrix bin/test-mathutils bin/test-space-partition \
 		bin/test_key_value_parser bin/test_stringutils bin/test_lock_dir \
 		bin/test_transport_contract bin/test_snis_ship_type \
 		bin/test_nonuniform_random_sampler bin/test_starbase_metadata \
-		bin/test_ssgl_addrs bin/test-scram bin/test_mesh_slide_file bin/test-energy-beam
+		bin/test_ssgl_addrs bin/test-scram bin/test_mesh_slide_file bin/test-energy-beam \
+		bin/test_shield_form bin/test_shield_shell
 FUZZPROGS=fuzz_obj_parser fuzz_snis_read_ship_types \
 		fuzz_solarsystem_asset_spec_read fuzz_read_thrust_attachments \
 		fuzz_process_manifest fuzz_read_joystick_config \
@@ -1251,6 +1252,11 @@ bin/test_wled:	test_wled.c ${OD}/snis_wled.o Makefile ${BIN}
 bin/test_mesh_slide_file:	hdr/mesh_slide_file.c ${OD}/mesh_slide.o ${OD}/quat.o ${OD}/matrix.o ${OD}/mathutils.o ${OD}/mtwist.o Makefile ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -DTEST_MESH_SLIDE_FILE -o $@ hdr/mesh_slide_file.c \
 		${OD}/mesh_slide.o ${OD}/quat.o ${OD}/matrix.o ${OD}/mathutils.o ${OD}/mtwist.o -lm
+
+SHIELD_TEST_OBJS=${OD}/hdr_shield_form.o ${OD}/hdr_shield_motion.o ${OD}/hdr_shield_shell.o ${OD}/quat.o ${OD}/matrix.o \
+	${OD}/mathutils.o ${OD}/mtwist.o
+bin/test_shield_form bin/test_shield_shell: bin/%:	hdr/%.c ${SHIELD_TEST_OBJS} Makefile ${BIN}
+	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ $< ${SHIELD_TEST_OBJS} -lm
 
 bin/test_solarsystem_config:	test_solarsystem_config.c ${OD}/solarsystem_config.o ${OD}/string-utils.o ${OD}/stacktrace.o ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ $< ${OD}/solarsystem_config.o ${OD}/string-utils.o ${OD}/stacktrace.o
