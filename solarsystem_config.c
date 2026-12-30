@@ -184,6 +184,7 @@ struct solarsystem_asset_spec *solarsystem_asset_spec_read(char *filename)
 			memset(a->planet_normalmap, 0, sizeof(a->planet_normalmap[0]) * PLANET_TYPE_COUNT_SHALL_BE);
 			a->planet_type = malloc(sizeof(a->planet_type[0]) * PLANET_TYPE_COUNT_SHALL_BE);
 			memset(a->planet_type, 0, sizeof(a->planet_type[0]) * PLANET_TYPE_COUNT_SHALL_BE);
+			a->hdr_planet_maps = calloc(PLANET_TYPE_COUNT_SHALL_BE, sizeof(a->hdr_planet_maps[0]));
 			a->atmosphere_color = malloc(sizeof(a->atmosphere_color[0]) * PLANET_TYPE_COUNT_SHALL_BE);
 			a->water_color = malloc(sizeof(a->atmosphere_color[0]) * PLANET_TYPE_COUNT_SHALL_BE);
 			a->atmosphere_brightness = malloc(sizeof(a->atmosphere_brightness[0]) *
@@ -343,6 +344,19 @@ struct solarsystem_asset_spec *solarsystem_asset_spec_read(char *filename)
 				goto bad_line;
 			}
 			a->skybox_prefix = strdup(get_field(line));
+			continue;
+		} else if (has_prefix("hdr planet maps:", line)) {
+			if (planet_textures_read == 0) {
+				fprintf(stderr, "%s:line %d: hdr planet maps before any planet texture.\n",
+					filename, ln);
+				goto bad_line;
+			}
+			if (a->hdr_planet_maps[planet_textures_read - 1] != NULL) {
+				fprintf(stderr, "%s:line %d: too many hdr planet maps for one planet texture.\n",
+					filename, ln);
+				goto bad_line;
+			}
+			a->hdr_planet_maps[planet_textures_read - 1] = strdup(get_field(line));
 			continue;
 		} else if (has_prefix("hdr skybox:", line)) {
 			if (a->hdr_skybox != NULL) {
@@ -516,6 +530,9 @@ bad_line:
 					strdup(a->planet_normalmap[i % planet_textures_read]);
 			a->planet_type[i + planet_textures_read] =
 					strdup(a->planet_type[i % planet_textures_read]);
+			if (a->hdr_planet_maps[i % planet_textures_read])
+				a->hdr_planet_maps[i + planet_textures_read] =
+					strdup(a->hdr_planet_maps[i % planet_textures_read]);
 		}
 	}
 
@@ -548,6 +565,11 @@ void solarsystem_asset_spec_free(struct solarsystem_asset_spec *s)
 			free_string_ptr(&s->planet_type[i]);
 		free(s->planet_type);
 	}
+	if (s->hdr_planet_maps) {
+		for (i = 0; i < PLANET_TYPE_COUNT_SHALL_BE; i++)
+			free_string_ptr(&s->hdr_planet_maps[i]);
+		free(s->hdr_planet_maps);
+	}
 	if (s->atmosphere_color)
 		free(s->atmosphere_color);
 	if (s->water_color)
@@ -557,6 +579,7 @@ void solarsystem_asset_spec_free(struct solarsystem_asset_spec *s)
 	s->planet_texture = NULL;
 	s->planet_normalmap = NULL;
 	s->planet_type = NULL;
+	s->hdr_planet_maps = NULL;
 	s->atmosphere_color = NULL;
 	s->water_color = NULL;
 	s->atmosphere_brightness = NULL;

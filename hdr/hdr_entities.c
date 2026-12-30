@@ -41,6 +41,7 @@
 #include "hdr_scene.h"
 #include "hdr_renderer.h"
 #include "hdr_ktx2.h"
+#include "hdr_planets.h"
 #include "hdr_entities.h"
 
 #define MAX_IRRADIANCE_RATIO 4096.0f	/* 64 times nearer than the reference distance */
@@ -166,8 +167,14 @@ static void drawable_from_entity(struct hdr_drawable *d, struct entity *e, const
 			d->material->type != MATERIAL_TEXTURE_CUBEMAP &&
 			d->material->type != MATERIAL_WRECK))
 		d->no_cast_shadow = 1;
-	if (d->material->type == MATERIAL_ATMOSPHERE && !is_planets_air(e))
-		d->game_effect = HDR_EFFECT_GAME;
+	if (d->material->type == MATERIAL_TEXTURED_PLANET)
+		d->pbr = hdr_planet_surface(d->material->textured_planet.hdr_planet);
+	if (d->material->type == MATERIAL_ATMOSPHERE) {
+		if (is_planets_air(e))
+			d->pbr = hdr_planet_air(e->parent->material_ptr->textured_planet.hdr_planet);
+		else
+			d->game_effect = HDR_EFFECT_GAME;
+	}
 	if (d->material->type == MATERIAL_WRECK) {
 		const struct material_wreck *w = &d->material->wreck;
 

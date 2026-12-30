@@ -25,4 +25,10 @@
  * refused with a message rather than guessed at.  Returns the texture, or 0. */
 unsigned int hdr_ktx2_load_cubemap(const char *path);
 
+/* A 2-D KTX2 file of BC5 or BC7 blocks with all its mipmaps, as the labs' compress_maps -c writes
+ * a face of a cube map, as that face (GL_TEXTURE_CUBE_MAP_POSITIVE_X and on) of the cube map bound.
+ * A colour's BC7 blocks are decoded from sRGB, if srgb is given.  Returns how many levels it has,
+ * or 0. */
+int hdr_ktx2_load_face(unsigned int face, const char *path, int srgb);
+
 #endif

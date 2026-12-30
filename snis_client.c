@@ -133,6 +133,7 @@
 #include "graph_dev.h"
 #ifndef USE_GLES
 #include "hdr/hdr_entities.h"
+#include "hdr/hdr_planets.h"
 #include "hdr/hdr_renderer.h"
 #endif
 #include "black_hole_lens.h"
@@ -28296,6 +28297,9 @@ static int load_per_solarsystem_textures(void)
 	star_shadow_darkening = solarsystem_assets->star_shadow_darkening;
 
 	update_splash_progress(60);
+#ifndef USE_GLES
+	hdr_planets_forget();
+#endif
 	for (i = 0; i < solarsystem_assets->nplanet_textures; i++) {
 		snprintf(path, sizeof(path), "solarsystems/%s/%s", solarsystem_name,
 				solarsystem_assets->planet_texture[i]);
@@ -28316,6 +28320,14 @@ static int load_per_solarsystem_textures(void)
 					solarsystem_assets->planet_normalmap[i]);
 			planet_material[i].textured_planet.normalmap_id = load_cubemap_textures(0, path, 1);
 		}
+#ifndef USE_GLES
+		if (solarsystem_assets->hdr_planet_maps[i])
+			snprintf(path, sizeof(path), "%s/solarsystems/%s/%s", asset_dir, solarsystem_name,
+					solarsystem_assets->hdr_planet_maps[i]);
+		planet_material[i].textured_planet.hdr_planet =
+			hdr_planet_add(solarsystem_assets->planet_type[i],
+					solarsystem_assets->hdr_planet_maps[i] ? path : NULL);
+#endif
 	}
 	j = 0;
 	update_splash_progress(65);

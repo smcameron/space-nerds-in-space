@@ -202,6 +202,7 @@ struct material_textured_planet {
 	int normalmap_id;
 	struct material *ring_material;
 	float water_color_r, water_color_g, water_color_b; /* for specular calculations */
+	int hdr_planet; /* what the HDR renderer knows of it, see hdr/hdr_planets.h; 0 for nothing */
 };
 
 struct material_textured_shield {

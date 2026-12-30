@@ -27,7 +27,9 @@
 #include "hdr_ktx2.h"
 
 #define VK_FORMAT_R16G16B16A16_SFLOAT 97
+#define VK_FORMAT_BC5_UNORM_BLOCK 141
 #define VK_FORMAT_BC6H_UFLOAT_BLOCK 143
+#define VK_FORMAT_BC7_UNORM_BLOCK 145
 
 #define HEADER_SIZE 80		/* and then 24 bytes for each level */
 #define MAX_LEVELS 15
@@ -49,7 +51,8 @@ static uint64_t get64(const unsigned char *p)
  * offsets of the descriptors, and then for each level its offset and length.  A level of a cubemap
  * holds its six faces one after another, +x -x +y -y +z -z, which is GL's order, and rows top
  * first, which is what GL expects of a cube face. */
-static int check_header(const unsigned char *header, const char *path)
+static int check_header(const unsigned char *header, const char *path, uint32_t faces,
+			uint32_t format1, uint32_t format2)
 {
 	static const unsigned char identifier[12] = {
 		0xab, 'K', 'T', 'X', ' ', '2', '0', 0xbb, '\r', '\n', 0x1a, '\n'
@@ -60,11 +63,11 @@ static int check_header(const unsigned char *header, const char *path)
 		fprintf(stderr, "ktx2: %s is not a KTX2 file\n", path);
 		return -1;
 	}
-	if ((format != VK_FORMAT_R16G16B16A16_SFLOAT && format != VK_FORMAT_BC6H_UFLOAT_BLOCK) ||
-			get32(header + 36) != 6 || width != get32(header + 24) ||
+	if ((format != format1 && format != format2) || get32(header + 36) != faces || width != get32(header + 24) ||
 			get32(header + 28) != 0 || get32(header + 32) != 0 || get32(header + 44) != 0 ||
 			width == 0 || width > MAX_WIDTH || levels == 0 || levels > MAX_LEVELS) {
-		fprintf(stderr, "ktx2: %s is not a cubemap of RGBA16F or BC6H\n", path);
+		fprintf(stderr, faces == 6 ? "ktx2: %s is not a cubemap of RGBA16F or BC6H\n" :
+				"ktx2: %s is not a square picture in BC5 or BC7\n", path);
 		return -1;
 	}
 	return 0;
@@ -112,7 +115,8 @@ unsigned int hdr_ktx2_load_cubemap(const char *path)
 		fprintf(stderr, "ktx2: cannot open %s\n", path);
 		return 0;
 	}
-	if (fread(header, 1, sizeof(header), f) < HEADER_SIZE + 24 || check_header(header, path) != 0)
+	if (fread(header, 1, sizeof(header), f) < HEADER_SIZE + 24 || check_header(header, path, 6,
+			VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_BC6H_UFLOAT_BLOCK) != 0)
 		goto out;
 	width = get32(header + 20);
 	levels = get32(header + 12) == VK_FORMAT_BC6H_UFLOAT_BLOCK ? get32(header + 40) : 1;
@@ -146,4 +150,49 @@ out:
 	free(data);
 	fclose(f);
 	return texture;
+}
+
+int hdr_ktx2_load_face(unsigned int face, const char *path, int srgb)
+{
+	unsigned char header[HEADER_SIZE + 24 * MAX_LEVELS] = { 0 }, *data = NULL;
+	uint32_t width, levels, i;
+	GLenum format;
+	int loaded = 0;
+	FILE *f;
+
+	f = fopen(path, "rb");
+	if (!f)
+		return 0;
+	if (fread(header, 1, sizeof(header), f) < HEADER_SIZE + 24 || check_header(header, path, 1,
+			VK_FORMAT_BC5_UNORM_BLOCK, VK_FORMAT_BC7_UNORM_BLOCK) != 0)
+		goto out;
+	width = get32(header + 20);
+	levels = get32(header + 40);
+	if (get32(header + 12) == VK_FORMAT_BC5_UNORM_BLOCK)
+		format = GL_COMPRESSED_RG_RGTC2;
+	else
+		format = srgb ? GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_ARB : GL_COMPRESSED_RGBA_BPTC_UNORM_ARB;
+	data = malloc((size_t) ((width + 3) / 4) * ((width + 3) / 4) * 16);
+	if (!data)
+		goto out;
+	while (glGetError() != GL_NO_ERROR)
+		;
+	for (i = 0; i < levels; i++) {
+		uint32_t w = width >> i ? width >> i : 1;
+		size_t size = (size_t) ((w + 3) / 4) * ((w + 3) / 4) * 16;
+
+		if (fseek(f, (long) get64(header + HEADER_SIZE + 24 * i), SEEK_SET) != 0 ||
+				fread(data, 1, size, f) != size)
+			break;
+		glCompressedTexImage2D(face, (GLint) i, format, (GLsizei) w, (GLsizei) w, 0,
+					(GLsizei) size, data);
+	}
+	if (i == levels && glGetError() == GL_NO_ERROR)
+		loaded = (int) levels;
+	else
+		fprintf(stderr, "ktx2: %s is short, or this card cannot take it\n", path);
+out:
+	free(data);
+	fclose(f);
+	return loaded;
 }

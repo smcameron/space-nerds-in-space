@@ -366,6 +366,17 @@ supercompression.  Ships are lit by it as well as seen against it.  The skybox
 texture is still needed, for everything else that draws the sky, and without this
 line the HDR renderer uses it too.
 
+A planet may have maps of its own for the HDR renderer.  Name them on the line
+after its "planet texture:" line, by the start of their file names:
+
+hdr planet maps: maps/blue
+
+This finds maps/blue-albedo0.png to maps/blue-albedo5.png, faces laid out as the
+skybox's are, and likewise blue-normal, blue-orm (occlusion, roughness and
+metalness), blue-clouds and blue-emission, of which all but the albedo may be left
+out.  Ecumene writes such a set, and a blue-planet.txt which says what its air is
+like.  They may be compressed .ktx2 files instead, which load much faster.
+
 You can test your assets.txt file in this way:
 
   $ ./make solarsystem_config_test

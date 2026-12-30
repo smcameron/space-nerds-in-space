@@ -110,11 +110,32 @@ static void test_hdr_skybox(void)
 	}
 }
 
+static void test_hdr_planet_maps(void)
+{
+	struct solarsystem_asset_spec *s;
+
+	printf("a planet's maps for the HDR renderer are optional:\n");
+	s = read_fixture("hdr planet maps: planets/blue\n");
+	if (s) {
+		check(s->spec_errors == 0 && s->hdr_planet_maps[5] &&
+			strcmp(s->hdr_planet_maps[5], "planets/blue") == 0,
+			"they are the last planet texture's");
+		check(s->hdr_planet_maps[0] == NULL, "and no other's");
+		solarsystem_asset_spec_free(s);
+	}
+	s = read_fixture("hdr planet maps: a\nhdr planet maps: b\n");
+	if (s) {
+		check(s->spec_errors == 1, "two for one planet is one error");
+		solarsystem_asset_spec_free(s);
+	}
+}
+
 static int run_self_tests(void)
 {
 	printf("test_solarsystem_config:\n");
 	test_nonfinite_floats();
 	test_hdr_skybox();
+	test_hdr_planet_maps();
 	if (failures) {
 		printf("test_solarsystem_config: %d FAILED\n", failures);
 		return 1;
