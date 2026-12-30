@@ -217,7 +217,10 @@ void main()
 		a *= bands;
 	}
 #endif
-	f_FragColor = vec4(min(c * u_Nits * u_Exposure * u_Alpha, vec3(60000.0)), a * u_Alpha);
+	/* The game chose its alphas, and how they fade, by adding the texture's colour to a picture
+	 * already encoded for the display.  The same fade in light is that one decoded. */
+	f_FragColor = vec4(min(c * u_Nits * u_Exposure * pow(u_Alpha, 2.2), vec3(60000.0)),
+				a * u_Alpha);
 #endif
 }
 

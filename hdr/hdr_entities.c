@@ -23,6 +23,8 @@
 #include <math.h>
 #include <time.h>
 
+#include <glad/gl.h>
+
 #include "quat.h"
 #include "matrix.h"
 #include "mathutils.h"
@@ -38,6 +40,7 @@
 #include "hdr_material.h"
 #include "hdr_scene.h"
 #include "hdr_renderer.h"
+#include "hdr_ktx2.h"
 #include "hdr_entities.h"
 
 #define MAX_IRRADIANCE_RATIO 4096.0f	/* 64 times nearer than the reference distance */
@@ -47,6 +50,30 @@ static float reference_distance = 240000.0f;
 void hdr_set_star_reference_distance(float distance)
 {
 	reference_distance = distance;
+}
+
+static char *sky_file;
+static unsigned int sky_cubemap;	/* sky_file, loaded; 0 if it is not, or could not be */
+static int sky_tried;
+
+void hdr_set_sky_file(const char *ktx2)
+{
+	if (ktx2 && sky_file && strcmp(ktx2, sky_file) == 0)
+		return;
+	free(sky_file);
+	sky_file = ktx2 ? strdup(ktx2) : NULL;
+	sky_tried = 0;
+}
+
+static unsigned int sky_to_draw(void)
+{
+	if (!sky_tried) {
+		sky_tried = 1;
+		if (sky_cubemap)
+			glDeleteTextures(1, &sky_cubemap);
+		sky_cubemap = sky_file ? hdr_ktx2_load_cubemap(sky_file) : 0;
+	}
+	return sky_cubemap ? sky_cubemap : graph_dev_skybox_texture();
 }
 
 /* Is the texture this material cannot be drawn without loaded yet? */
@@ -256,7 +283,9 @@ int hdr_render_entities(struct entity_context *cx)
 	memcpy(scene.star_color, cx->star_color, sizeof(scene.star_color));
 
 	graph_dev_begin_other_renderer(&target.fbo, &target.x, &target.y, &target.width, &target.height);
-	scene.sky = graph_dev_skybox_texture();
+	if (!sky_tried)
+		last_sky = 0;	/* a new texture may be given an old one's number */
+	scene.sky = sky_to_draw();
 	if (scene.sky != last_sky) {
 		last_sky = scene.sky;
 		last_level = scene.sky ? hdr_sky_level(scene.sky) : 0.0f;

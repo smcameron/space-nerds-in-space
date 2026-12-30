@@ -28259,6 +28259,15 @@ static int load_per_solarsystem_textures(void)
 	else
 		snprintf(path, sizeof(path), "textures/%s", lua_skybox_prefix);
 	load_skybox_textures(path);
+#ifndef USE_GLES
+	if (!lua_skybox_prefix && solarsystem_assets->hdr_skybox) {
+		snprintf(path, sizeof(path), "%s/solarsystems/%s/%s", asset_dir, solarsystem_name,
+				solarsystem_assets->hdr_skybox);
+		hdr_set_sky_file(path);
+	} else {
+		hdr_set_sky_file(NULL);
+	}
+#endif
 
 	material_init_texture_mapped_unlit(&sun_material);
 	sun_material.billboard_type = MATERIAL_BILLBOARD_TYPE_SPHERICAL;

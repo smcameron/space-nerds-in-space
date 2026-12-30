@@ -36,6 +36,7 @@ struct atmosphere_color_rgb {
 struct solarsystem_asset_spec {
 	char *sun_texture;
 	char *skybox_prefix;
+	char *hdr_skybox;	/* a KTX2 cubemap for the HDR renderer, or NULL to use the skybox */
 	char **planet_texture;
 	char **planet_normalmap;
 	char **planet_type;

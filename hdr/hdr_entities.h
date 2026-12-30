@@ -29,4 +29,8 @@ int hdr_render_entities(struct entity_context *cx);
  * there; 0 for light that does not fall off.  240000 unless set. */
 void hdr_set_star_reference_distance(float distance);
 
+/* The sky to draw, a KTX2 cubemap of linear light, in place of the game's skybox; or NULL for the
+ * skybox.  It is loaded when it is first drawn, and if it cannot be the skybox is drawn. */
+void hdr_set_sky_file(const char *ktx2);
+
 #endif

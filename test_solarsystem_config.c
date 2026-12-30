@@ -85,10 +85,36 @@ static void test_nonfinite_floats(void)
 	}
 }
 
+static void test_hdr_skybox(void)
+{
+	struct solarsystem_asset_spec *s;
+
+	printf("a sky for the HDR renderer is optional:\n");
+	s = read_fixture("skybox texture: skybox\n");
+	if (s) {
+		check(s->spec_errors == 0 && s->hdr_skybox == NULL, "there is none unless it is stated");
+		solarsystem_asset_spec_free(s);
+	}
+	s = read_fixture("skybox texture: skybox\nhdr skybox: sky.ktx2\n");
+	if (s) {
+		check(s->spec_errors == 0 && s->hdr_skybox && strcmp(s->hdr_skybox, "sky.ktx2") == 0,
+			"it is read, and is not taken for the skybox");
+		check(s->skybox_prefix && strcmp(s->skybox_prefix, "skybox") == 0,
+			"nor is the skybox lost");
+		solarsystem_asset_spec_free(s);
+	}
+	s = read_fixture("hdr skybox: a.ktx2\nhdr skybox: b.ktx2\n");
+	if (s) {
+		check(s->spec_errors == 1, "two of them is one error");
+		solarsystem_asset_spec_free(s);
+	}
+}
+
 static int run_self_tests(void)
 {
 	printf("test_solarsystem_config:\n");
 	test_nonfinite_floats();
+	test_hdr_skybox();
 	if (failures) {
 		printf("test_solarsystem_config: %d FAILED\n", failures);
 		return 1;

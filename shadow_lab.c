@@ -2979,6 +2979,17 @@ static void load_solarsystem(int index)
 
 	if (spec->skybox_prefix)
 		setup_skybox(spec->skybox_prefix);
+#ifndef USE_GLES
+	if (spec->hdr_skybox) {
+		char path[PATH_MAX + 1];
+
+		solarsystem_asset_path(path, sizeof(path), solarsystem_name[current_solarsystem],
+					spec->hdr_skybox);
+		hdr_set_sky_file(path);
+	} else {
+		hdr_set_sky_file(NULL);
+	}
+#endif
 
 	/* Worth saying out loud once.  A tree whose configs predate the star keys gives every
 	 * system the same defaults, so the shader sun looks identical everywhere while the

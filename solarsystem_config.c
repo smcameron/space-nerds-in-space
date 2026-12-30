@@ -344,6 +344,13 @@ struct solarsystem_asset_spec *solarsystem_asset_spec_read(char *filename)
 			}
 			a->skybox_prefix = strdup(get_field(line));
 			continue;
+		} else if (has_prefix("hdr skybox:", line)) {
+			if (a->hdr_skybox != NULL) {
+				fprintf(stderr, "%s:line %d: too many hdr skyboxes.\n", filename, ln);
+				goto bad_line;
+			}
+			a->hdr_skybox = strdup(get_field(line));
+			continue;
 		} else if (has_prefix("star diameter pixels:", line)) {
 			float value;
 
@@ -525,6 +532,7 @@ void solarsystem_asset_spec_free(struct solarsystem_asset_spec *s)
 		return;
 	free_string_ptr(&s->sun_texture);
 	free_string_ptr(&s->skybox_prefix);
+	free_string_ptr(&s->hdr_skybox);
 	if (s->planet_texture) {
 		for (i = 0; i < PLANET_TYPE_COUNT_SHALL_BE; i++)
 			free_string_ptr(&s->planet_texture[i]);
@@ -565,6 +573,7 @@ static void print_solarsystem_config(char *name, struct solarsystem_asset_spec *
 	printf("Solarsystem %s:\n", name);
 	printf("  Sun texture: %s\n", ss->sun_texture);
 	printf("  skybox prefix: %s\n", ss->skybox_prefix);
+	printf("  hdr skybox: %s\n", ss->hdr_skybox ? ss->hdr_skybox : "none");
 	printf("  sun style: %s\n",
 		ss->sun_style == SOLARSYSTEM_SUN_STYLE_SHADER ? "shader" : "texture");
 	printf("  star temperature: %g K, tint: %g %g %g\n", ss->star_temperature,

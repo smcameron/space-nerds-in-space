@@ -361,7 +361,7 @@ COMMON_GRAPH_OBJS=graph_dev_texture_cache.o graph_dev_mesh_cache.o graph_dev_con
 ifeq (${USE_GLES},0)
 GLADCFLAGS=-Iextern/glad/include
 # The HDR renderer, which only desktop OpenGL can run
-HDR_OBJS=hdr_entities.o hdr_renderer.o hdr_gl.o hdr_blackbody.o mesh_slide.o
+HDR_OBJS=hdr_entities.o hdr_renderer.o hdr_gl.o hdr_blackbody.o hdr_ktx2.o mesh_slide.o
 GRAPH_OBJS=glad-gl.o graph_dev_opengl.o ${COMMON_GRAPH_OBJS} opengl_cap.o ${HDR_OBJS}
 else
 GLADCFLAGS=-Iextern/glad-es/include -DUSE_GLES=1

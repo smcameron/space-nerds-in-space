@@ -356,6 +356,16 @@ light blue value: (153,153,255). Example for a green atmosphere:
 
 planet texture: planet2- planet2-normal earthlike 153 255 153
 
+Also optionally, you may give a sky for the HDR renderer (snis_client --hdr),
+in the same directory:
+
+hdr skybox: sky.ktx2
+
+It is a KTX2 cubemap of linear light, as half floats or BC6H, with no
+supercompression.  Ships are lit by it as well as seen against it.  The skybox
+texture is still needed, for everything else that draws the sky, and without this
+line the HDR renderer uses it too.
+
 You can test your assets.txt file in this way:
 
   $ ./make solarsystem_config_test
