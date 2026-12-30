@@ -74,7 +74,7 @@ int snis_opcode_def_init(void)
 	rc |= init_opcode_def(OPCODE_UPDATE_STARBASE, "bwwSSSQbbbbwbb");
 	rc |= init_opcode_def(OPCODE_UPDATE_LASER, "bwwwbSSSQ");
 	rc |= init_opcode_def(OPCODE_UPDATE_TORPEDO, "bwwwSSS");
-	rc |= init_opcode_def(OPCODE_UPDATE_MISSILE, "bwwSSSQ");
+	rc |= init_opcode_def(OPCODE_UPDATE_MISSILE, "bwwSSSQb");
 	rc |= init_opcode_def(OPCODE_UPDATE_PLAYER, "n/a");
 	rc |= init_opcode_def(OPCODE_ID_CLIENT_SHIP, "bw");
 	rc |= init_opcode_def(OPCODE_UPDATE_ASTEROID, "bwwSSS");
@@ -83,7 +83,7 @@ int snis_opcode_def_init(void)
 	rc |= init_opcode_subcode_def(OPCODE_TALKING_STICK, OPCODE_TALKING_STICK_GRANT, "bb");
 	rc |= init_opcode_subcode_def(OPCODE_TALKING_STICK, OPCODE_TALKING_STICK_RELEASE, "bb");
 	rc |= init_opcode_def(OPCODE_UPDATE_CITY, "bwwwSSSSSSQhhhb");
-	rc |= init_opcode_def(OPCODE_UPDATE_WARP_CORE, "bwwSSS");
+	rc |= init_opcode_def(OPCODE_UPDATE_WARP_CORE, "bwwSSSb");
 	rc |= init_opcode_def(OPCODE_DEMON_RTSMODE, "bb");
 	rc |= init_opcode_subcode_def(OPCODE_RTS_FUNC, OPCODE_RTS_FUNC_COMMS_BUTTON, "bbb");
 	rc |= init_opcode_subcode_def(OPCODE_RTS_FUNC, OPCODE_RTS_FUNC_BUILD_UNIT, "bbwb");
@@ -283,7 +283,7 @@ int snis_opcode_def_init(void)
 	rc |= init_opcode_subcode_def(OPCODE_TEXTSCREEN_OP, OPCODE_TEXTSCREEN_MENU, "n/a");
 	rc |= init_opcode_subcode_def(OPCODE_TEXTSCREEN_OP, OPCODE_TEXTSCREEN_MENU_CHOICE, "bbb");
 	rc |= init_opcode_def(OPCODE_UPDATE_BLOCK, "bwwSSSSSSQbbb");
-	rc |= init_opcode_def(OPCODE_UPDATE_TURRET, "bwwSSSQQbb");
+	rc |= init_opcode_def(OPCODE_UPDATE_TURRET, "bwwSSSQQbbb");
 	rc |= init_opcode_def(OPCODE_LATENCY_CHECK, "bqq");
 	rc |= init_opcode_def(OPCODE_REQUEST_STARMAP, "bwb");
 	rc |= init_opcode_subcode_def(OPCODE_SET_WAYPOINT, OPCODE_SET_WAYPOINT_CLEAR, "bbb");

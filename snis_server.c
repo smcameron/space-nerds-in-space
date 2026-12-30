@@ -14293,6 +14293,17 @@ static int add_asteroid(double x, double y, double z, double vx, double vz, doub
 	return i;
 }
 
+/* What type of ship has this id, so that clients can draw what comes from it to match; NO_SHIP_TYPE if
+ * it is not a ship. */
+static uint8_t ship_type_of(uint32_t id)
+{
+	int i = lookup_by_id(id);
+
+	if (i < 0 || (go[i].type != OBJTYPE_NPCSHIP && go[i].type != OBJTYPE_BRIDGE))
+		return NO_SHIP_TYPE;
+	return go[i].tsd.ship.shiptype;
+}
+
 static int add_warp_core(double x, double y, double z,
 				double vx, double vy, double vz,
 				uint16_t countdown_timer, uint32_t ship_id)
@@ -14313,6 +14324,7 @@ static int add_warp_core(double x, double y, double z,
 	go[i].vz = vz;
 	go[i].tsd.warp_core.countdown_timer = countdown_timer;
 	go[i].tsd.warp_core.ship_id = ship_id;
+	go[i].tsd.warp_core.ship_type = ship_type_of(ship_id);
 	go[i].alive = 1;
 	go[i].orientation = random_orientation[go[i].id % NRANDOM_ORIENTATIONS];
 	go[i].tsd.warp_core.rotational_velocity = random_spin[go[i].id % NRANDOM_SPINS];
@@ -14493,6 +14505,7 @@ static int add_turret(int parent_id, double x, double y, double z,
 	else
 		go[i].tsd.turret.fire_countdown_reset_value = turret_fire_interval;
 	go[i].tsd.turret.turret_type = turret_type;
+	go[i].tsd.turret.ship_type = ship_type_of(parent_id);
 	go[i].tsd.turret.elevation_lower_limit = -30.0 * M_PI / 180.0;
 	go[i].tsd.turret.elevation_upper_limit = 90.0 * M_PI / 180.0;
 	go[i].tsd.turret.azimuth_lower_limit = -3.0 * M_PI; /* no limit */
@@ -15626,6 +15639,7 @@ static int add_missile(double x, double y, double z, double vx, double vy, doubl
 	go[i].alive = missile_lifetime;
 	go[i].tsd.missile.target_id = target_id;
 	go[i].tsd.missile.origin = origin_id;
+	go[i].tsd.missile.ship_type = ship_type_of(origin_id);
 	go[i].tsd.missile.targeted_system = targeted_system;
 	return i;
 }
@@ -28725,11 +28739,12 @@ static void send_update_coolant_model_data(struct game_client *c,
 static void send_update_warp_core(struct game_client *c,
 		struct snis_entity *o)
 {
-	pb_queue_to_client(c, snis_opcode_pkt("bwwSSS", OPCODE_UPDATE_WARP_CORE,
+	pb_queue_to_client(c, snis_opcode_pkt("bwwSSSb", OPCODE_UPDATE_WARP_CORE,
 					o->id, o->timestamp,
 					o->x, (int32_t) UNIVERSE_DIM,
 					o->y, (int32_t) UNIVERSE_DIM,
-					o->z, (int32_t) UNIVERSE_DIM));
+					o->z, (int32_t) UNIVERSE_DIM,
+					o->tsd.warp_core.ship_type));
 }
 
 static void send_update_ship_packet(struct game_client *c,
@@ -29067,11 +29082,12 @@ static void send_update_torpedo_packet(struct game_client *c,
 
 static void send_update_missile_packet(struct game_client *c, struct snis_entity *o)
 {
-	pb_queue_to_client(c, snis_opcode_pkt("bwwSSSQ", OPCODE_UPDATE_MISSILE, o->id, o->timestamp,
+	pb_queue_to_client(c, snis_opcode_pkt("bwwSSSQb", OPCODE_UPDATE_MISSILE, o->id, o->timestamp,
 					o->x, (int32_t) UNIVERSE_DIM,
 					o->y, (int32_t) UNIVERSE_DIM,
 					o->z, (int32_t) UNIVERSE_DIM,
-					&o->orientation));
+					&o->orientation,
+					o->tsd.missile.ship_type));
 }
 
 static void send_update_laser_packet(struct game_client *c,
@@ -29153,7 +29169,7 @@ static void send_update_block_packet(struct game_client *c,
 static void send_update_turret_packet(struct game_client *c,
 	struct snis_entity *o)
 {
-	pb_queue_to_client(c, snis_opcode_pkt("bwwSSSQQbb", OPCODE_UPDATE_TURRET,
+	pb_queue_to_client(c, snis_opcode_pkt("bwwSSSQQbbb", OPCODE_UPDATE_TURRET,
 					o->id, o->timestamp,
 					o->x, (int32_t) UNIVERSE_DIM,
 					o->y, (int32_t) UNIVERSE_DIM,
@@ -29161,7 +29177,8 @@ static void send_update_turret_packet(struct game_client *c,
 					&o->orientation,
 					&o->tsd.turret.base_orientation,
 					o->tsd.turret.health,
-					o->tsd.turret.turret_type));
+					o->tsd.turret.turret_type,
+					o->tsd.turret.ship_type));
 }
 
 static void send_update_spacemonster_packet(struct game_client *c,

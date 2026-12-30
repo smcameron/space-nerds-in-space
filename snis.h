@@ -41,7 +41,7 @@
 #include "shape_collision.h"
 
 #define DEFAULT_SOLAR_SYSTEM "default"
-#define SNIS_PROTOCOL_VERSION "SNIS078"
+#define SNIS_PROTOCOL_VERSION "SNIS079"
 #define TRANSPORTER_TAG_LEN 5
 #define COMMON_MTWIST_SEED 97872
 /* dimensions of the "known" universe */
@@ -974,9 +974,12 @@ struct black_hole_data {
 	float radius;
 };
 
+#define NO_SHIP_TYPE 255
+
 struct missile_data {
 	uint32_t target_id;
 	uint32_t origin;
+	uint8_t ship_type; /* of the ship that fired it, or NO_SHIP_TYPE */
 	struct entity *thrust_entity[2]; /* one for exhaust jet, one for exhaust flare */
 #ifdef SNIS_SERVER_DATA
 	uint8_t targeted_system;
@@ -1067,6 +1070,7 @@ struct turret_data {
 	union vec3 up_direction;
 	uint8_t health;
 	uint8_t turret_type;
+	uint8_t ship_type; /* of the ship that it is on, or NO_SHIP_TYPE */
 #ifdef SNIS_CLIENT_DATA
 	union quat base_orientation_history[SNIS_ENTITY_NUPDATE_HISTORY];
 	struct entity *turret_base_entity;
@@ -1084,6 +1088,7 @@ struct warp_core_data {
 	union quat rotational_velocity;
 	uint32_t ship_id;
 	uint16_t countdown_timer;
+	uint8_t ship_type; /* of the ship that it came out of, or NO_SHIP_TYPE */
 };
 
 union type_specific_data {

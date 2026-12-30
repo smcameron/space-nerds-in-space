@@ -444,6 +444,7 @@ struct update_warp_core_packet {
 	uint32_t id;
 	uint32_t timestamp;
 	uint32_t x, y, z;
+	uint8_t ship_type;
 };
 
 struct update_cargo_container_packet {
@@ -531,6 +532,7 @@ struct update_missile_packet {
 	uint32_t timestamp;
 	uint32_t x, y, z;
 	uint16_t orientation[4];
+	uint8_t ship_type;
 };
 
 struct update_laser_packet {

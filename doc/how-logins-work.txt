@@ -211,7 +211,7 @@ Sequence (multiverse-relayed messages shown on the right):
 Wire steps:
 
   1. Protocol version (7 bytes, C -> S)
-     SNIS_PROTOCOL_VERSION (currently "SNIS078").  Mismatches close the
+     SNIS_PROTOCOL_VERSION (currently "SNIS079").  Mismatches close the
      connection immediately.
 
   2. Solar-system enforcement flag (1 byte, C -> S)

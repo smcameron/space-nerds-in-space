@@ -1763,7 +1763,7 @@ static void add_thrust_entities(struct entity *thrust_entity[],
 		struct thrust_attachment_point *ap, int impulse, const int thrust_material_index);
 
 static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, double z,
-			union quat *orientation)
+			union quat *orientation, uint8_t shiptype)
 {
 	int i;
 	struct entity *e;
@@ -1787,6 +1787,7 @@ static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, d
 		if (i < 0)
 			return i;
 		go[i].tsd.missile.target_id = (uint32_t) -1;
+		go[i].tsd.missile.ship_type = shiptype;
 		if (e && nthrust_ports == 2) { /* one for thrust, one for flare */
 			go[i].tsd.missile.thrust_entity[0] = thrust_entity[0];
 			go[i].tsd.missile.thrust_entity[1] = thrust_entity[1];
@@ -2274,7 +2275,7 @@ static void update_orientation_history(union quat history[], union quat *new_ori
 
 static int update_turret(uint32_t id, uint32_t timestamp, double x, double y, double z,
 			union quat *orientation, union quat *base_orientation, uint8_t health,
-			uint8_t turret_type)
+			uint8_t turret_type, uint8_t shiptype)
 {
 	int i;
 	struct entity *e;
@@ -2308,6 +2309,7 @@ static int update_turret(uint32_t id, uint32_t timestamp, double x, double y, do
 	}
 	go[i].tsd.turret.health = health;
 	go[i].tsd.turret.turret_type = turret_type;
+	go[i].tsd.turret.ship_type = shiptype;
 	update_orientation_history(go[i].tsd.turret.base_orientation_history, base_orientation);
 	return 0;
 }
@@ -2373,7 +2375,8 @@ static int update_asteroid_minerals(uint32_t id, uint8_t carbon, uint8_t nickeli
 	return 0;
 }
 
-static int update_warp_core(uint32_t id, uint32_t timestamp, double x, double y, double z)
+static int update_warp_core(uint32_t id, uint32_t timestamp, double x, double y, double z,
+			uint8_t shiptype)
 {
 	int i;
 	struct entity *e;
@@ -2394,6 +2397,7 @@ static int update_warp_core(uint32_t id, uint32_t timestamp, double x, double y,
 		if (i < 0)
 			return i;
 		o = &go[i];
+		o->tsd.warp_core.ship_type = shiptype;
 		o->tsd.warp_core.rotational_velocity = random_spin[id % NRANDOM_SPINS];
 	} else {
 		update_generic_object(i, timestamp, x, y, z, 0, 0, 0, NULL, 1);
@@ -7886,17 +7890,18 @@ static int process_update_missile_packet(void)
 	unsigned char buffer[100];
 	uint32_t id, timestamp;
 	double dx, dy, dz;
+	uint8_t shiptype;
 	union quat orientation;
 	int rc;
 
 	assert(sizeof(buffer) > sizeof(struct update_missile_packet) - sizeof(uint8_t));
-	rc = read_and_unpack_buffer(buffer, "wwSSSQ", &id, &timestamp,
+	rc = read_and_unpack_buffer(buffer, "wwSSSQb", &id, &timestamp,
 				&dx, (int32_t) UNIVERSE_DIM, &dy, (int32_t) UNIVERSE_DIM,
-				&dz, (int32_t) UNIVERSE_DIM, &orientation);
+				&dz, (int32_t) UNIVERSE_DIM, &orientation, &shiptype);
 	if (rc != 0)
 		return rc;
 	pthread_mutex_lock(&universe_mutex);
-	rc = update_missile(id, timestamp, dx, dy, dz, &orientation);
+	rc = update_missile(id, timestamp, dx, dy, dz, &orientation, shiptype);
 	pthread_mutex_unlock(&universe_mutex);
 	return (rc < 0);
 }
@@ -9725,17 +9730,18 @@ static int process_update_turret_packet(void)
 	double dx, dy, dz;
 	union quat orientation, base_orientation;
 	int rc;
-	uint8_t health, turret_type;
+	uint8_t health, turret_type, shiptype;
 
-	rc = read_and_unpack_buffer(buffer, "wwSSSQQbb", &id, &timestamp,
+	rc = read_and_unpack_buffer(buffer, "wwSSSQQbbb", &id, &timestamp,
 			&dx, (int32_t) UNIVERSE_DIM,
 			&dy, (int32_t) UNIVERSE_DIM,
 			&dz, (int32_t) UNIVERSE_DIM,
-			&orientation, &base_orientation, &health, &turret_type);
+			&orientation, &base_orientation, &health, &turret_type, &shiptype);
 	if (rc != 0)
 		return rc;
 	pthread_mutex_lock(&universe_mutex);
-	rc = update_turret(id, timestamp, dx, dy, dz, &orientation, &base_orientation, health, turret_type);
+	rc = update_turret(id, timestamp, dx, dy, dz, &orientation, &base_orientation, health, turret_type,
+			shiptype);
 	pthread_mutex_unlock(&universe_mutex);
 	return (rc < 0);
 }
@@ -9784,17 +9790,18 @@ static int process_update_warp_core_packet(void)
 	unsigned char buffer[100];
 	uint32_t id, timestamp;
 	double dx, dy, dz;
+	uint8_t shiptype;
 	int rc;
 
 	assert(sizeof(buffer) > sizeof(struct update_warp_core_packet) - sizeof(uint8_t));
-	rc = read_and_unpack_buffer(buffer, "wwSSS", &id, &timestamp,
+	rc = read_and_unpack_buffer(buffer, "wwSSSb", &id, &timestamp,
 			&dx, (int32_t) UNIVERSE_DIM,
 			&dy, (int32_t) UNIVERSE_DIM,
-			&dz, (int32_t) UNIVERSE_DIM);
+			&dz, (int32_t) UNIVERSE_DIM, &shiptype);
 	if (rc != 0)
 		return rc;
 	pthread_mutex_lock(&universe_mutex);
-	rc = update_warp_core(id, timestamp, dx, dy, dz);
+	rc = update_warp_core(id, timestamp, dx, dy, dz, shiptype);
 	pthread_mutex_unlock(&universe_mutex);
 	return (rc < 0);
 }
