@@ -30861,6 +30861,27 @@ static void start_splash_screen(void)
  * If auto-download-assets flag is set, we spot check some downloadable
  * asset, and if not present, we download assets.
  */
+/* The HDR renderer's shaders come with the program, and assets installed before it have none: say so,
+ * rather than draw nothing. */
+static void check_hdr_shaders(void)
+{
+#ifndef USE_GLES
+	char path[PATH_MAX];
+	struct stat statbuf;
+
+	if (!use_hdr)
+		return;
+	snprintf(path, sizeof(path), "%s/%s", asset_dir, "shader/pbr_lit.shader");
+	if (stat(path, &statbuf) == 0)
+		return;
+	fprintf(stderr, "\n--hdr: there is no %s.\n"
+		"The assets there are older than this program.  Update them, with ./snis_launcher or\n"
+		"bin/snis_update_assets --force --destdir DIR --srcdir ./share/snis, or set SNIS_ASSET_DIR\n"
+		"to a directory that has them.\n\n", path);
+	exit(1);
+#endif
+}
+
 static void maybe_download_assets(void)
 {
 	char path[PATH_MAX];
@@ -30996,6 +31017,7 @@ int main(int argc, char *argv[])
 	asset_dir = override_asset_dir();
 	fprintf(stderr, "asset dir = %s\n", asset_dir);
 	maybe_download_assets();
+	check_hdr_shaders();
 	prevent_zombies();
 	set_random_seed();
 #if !defined(__APPLE__) && !defined(__EMSCRIPTEN__)
