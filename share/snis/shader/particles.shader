@@ -172,14 +172,16 @@ vec4 spark(vec2 c)
 	float d2 = along * along + c.y * c.y;
 	float glow = exp(-d2 * 3.0);
 	float core = exp(-d2 * 16.0);
+	/* How much of the streak a spark finer than that covers; 0 is not said, and all. */
+	float cover = v_Look.x > 0.0 ? v_Look.x : 1.0;
 	vec3 emit;
 
 	if (glow <= 0.002)
 		return vec4(0.0);
 	emit = fire_glow(blackbody(v_Look.z) * glow * 0.5 * v_Look.y / sqrt(reach), v_Look.z,
-			glow * 0.5 / sqrt(reach)) +
+			cover * glow * 0.5 / sqrt(reach)) +
 		fire_glow(blackbody(v_Look.z * 1.4) * core * v_Look.y / sqrt(reach), v_Look.z * 1.4,
-			core / sqrt(reach));
+			cover * core / sqrt(reach));
 	return vec4(filmic_display(emit), 0.0);
 }
 

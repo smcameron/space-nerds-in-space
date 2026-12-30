@@ -137,6 +137,7 @@
 #include "hdr/hdr_models.h"
 #include "hdr/hdr_shots.h"
 #include "hdr/hdr_shields.h"
+#include "hdr/hdr_sparks.h"
 #include "hdr/hdr_ktx2.h"
 #include "hdr/hdr_renderer.h"
 #endif
@@ -29857,6 +29858,9 @@ static void init_meshes(void)
 #endif
 	debris_mesh = snis_read_model(d, "flat-tetrahedron.stl");
 	debris2_mesh = snis_read_model(d, "big-flat-tetrahedron.stl");
+#ifndef USE_GLES
+	hdr_sparks_are(&spark_material, debris_mesh, debris2_mesh);
+#endif
 	wormhole_mesh = snis_read_model(d, "wormhole.stl");
 	mesh_map_xy_to_uv(wormhole_mesh);
 #ifdef WITHOUTOPENGL

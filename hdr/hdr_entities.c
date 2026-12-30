@@ -46,6 +46,7 @@
 #include "hdr_shots.h"
 #include "hdr_shields.h"
 #include "hdr_hull_hits.h"
+#include "hdr_sparks.h"
 #include "hdr_entities.h"
 
 #define MAX_IRRADIANCE_RATIO 4096.0f	/* 64 times nearer than the reference distance */
@@ -151,7 +152,7 @@ static int is_planets_air(const struct entity *e)
 }
 
 /* That are not made of an entity. */
-#define EXTRA_DRAWABLES (HDR_SHOTS_MAX_DRAWABLES + HDR_HULL_HITS_MAX_DRAWABLES)
+#define EXTRA_DRAWABLES (HDR_SHOTS_MAX_DRAWABLES + HDR_HULL_HITS_MAX_DRAWABLES + HDR_SPARKS_MAX_DRAWABLES)
 
 /* The game's own shield effect, a ball and the glow round it, on something whose shield hdr_shields.c
  * draws: the game gives the ball a variant to say so.  Not when seen from inside, though, as our own is:
@@ -281,12 +282,13 @@ int hdr_render_entities(struct entity_context *cx)
 	hdr_jets_begin(cx->maxobjs);
 	hdr_shots_begin();
 	hdr_shields_begin();
+	hdr_sparks_begin(cx->maxobjs);
 	for (i = 0; i < n; i++) {
 		struct entity *e = &cx->entity_list[cx->near_to_far_entity_depth[i]];
 		struct hdr_drawable *d = &scene.drawable[scene.ndrawables], shell;
 		int shielded;
 
-		if (is_old_shield(e, c))
+		if (is_old_shield(e, c) || hdr_sparks_take(e, cx->near_to_far_entity_depth[i], c))
 			continue;
 		if (hdr_shots_take(e, cx->near_to_far_entity_depth[i], c))
 			continue;
@@ -304,6 +306,7 @@ int hdr_render_entities(struct entity_context *cx)
 			continue;	/* the sky has the star's disc in it */
 		}
 		hdr_jet_dress(d, cx, e);
+		hdr_sparks_dress_debris(d);
 		if (!hdr_model_dress(d, e))
 			continue;
 		shielded = hdr_shield_dress(&shell, d, e);
@@ -340,6 +343,7 @@ int hdr_render_entities(struct entity_context *cx)
 	graph_dev_begin_other_renderer(&target.fbo, &target.x, &target.y, &target.width, &target.height);
 	hdr_shots_add(&scene, target.width, target.height);
 	hdr_hull_hits_add(&scene);
+	hdr_sparks_add(&scene, target.height);
 	hdr_models_load_some();
 	if (!sky_tried)
 		last_sky = 0;	/* a new texture may be given an old one's number */
