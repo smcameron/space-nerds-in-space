@@ -134,6 +134,7 @@
 #ifndef USE_GLES
 #include "hdr/hdr_entities.h"
 #include "hdr/hdr_planets.h"
+#include "hdr/hdr_models.h"
 #include "hdr/hdr_renderer.h"
 #endif
 #include "black_hole_lens.h"
@@ -29536,8 +29537,29 @@ static struct mesh *snis_read_model(char *directory, char *filename)
 		printf("Assume form of . . . A SPHERICAL COW!\n");
 		m = spherical_cow;
 		missing_assets_detected = 1;
+		return m;
 	}
+#ifndef USE_GLES
+	hdr_model_attach(m, filename);
+#endif
 	return m;
+}
+
+/* Turn or scale a model as it is set up, and the detailed one the HDR renderer may have for it. */
+static void rotate_model(struct mesh *m, union quat *q)
+{
+	mesh_rotate(m, q);
+#ifndef USE_GLES
+	hdr_model_rotate(m, q);
+#endif
+}
+
+static void scale_model(struct mesh *m, float scale)
+{
+	mesh_scale(m, scale);
+#ifndef USE_GLES
+	hdr_model_scale(m, scale);
+#endif
 }
 
 static struct mesh *make_derelict_mesh(struct mesh *source, uint32_t seed)
@@ -29615,17 +29637,20 @@ static void init_meshes(void)
 		return;
 	}
 
+#ifndef USE_GLES
+	hdr_models_read_list(d);
+#endif
 	turret_mesh = snis_read_model(d, "laser_turret.stl");
 	mf_cockpit_mesh = snis_read_model(d, "mf-cockpit.stl");
 	turret_base_mesh = snis_read_model(d, "laser_turret_base.stl");
 	ship_turret_mesh = snis_read_model(d, "spaceship_turret.stl");
 	ship_turret_base_mesh = snis_read_model(d, "spaceship_turret_base.stl");
 	update_splash_progress(75);
-	mesh_scale(ship_turret_mesh, SHIP_MESH_SCALE);
-	mesh_scale(ship_turret_base_mesh, SHIP_MESH_SCALE);
+	scale_model(ship_turret_mesh, SHIP_MESH_SCALE);
+	scale_model(ship_turret_base_mesh, SHIP_MESH_SCALE);
 	torpedo_nav_mesh = snis_read_model(d, "torpedo.stl");
 	missile_mesh = snis_read_model(d, "missile.stl");
-	mesh_scale(missile_mesh, SHIP_MESH_SCALE);
+	scale_model(missile_mesh, SHIP_MESH_SCALE);
 	mesh_cylindrical_yz_uv_map(missile_mesh);
 	snprintf(missile_thrust_attachment_path, sizeof(missile_thrust_attachment_path),
 						"%s/models/missile.scad_params.h", d);
@@ -29691,7 +29716,7 @@ static void init_meshes(void)
 		char *filename = starbase_metadata[i].model_file;
 		printf("reading starbase model %d of %d '%s'\n", i + 1, nstarbase_models, filename);
 		starbase_mesh[i] = snis_read_model(d, filename);
-		mesh_scale(starbase_mesh[i], STARBASE_SCALE_FACTOR);
+		scale_model(starbase_mesh[i], STARBASE_SCALE_FACTOR);
 		if (starbase_mesh[i]) {
 			int decimation_factor = starbase_metadata[i].decimation_factor;
 
@@ -29715,15 +29740,15 @@ static void init_meshes(void)
 			char axis = ship_type[i].axis[j];
 			union quat q;
 			if (axis == 's') { /* scale, not rotate */
-				mesh_scale(ship_mesh_map[i], ship_type[i].angle[j]);
+				scale_model(ship_mesh_map[i], ship_type[i].angle[j]);
 				continue;
 			}
 			quat_init_axis(&q, (float) ('x' == axis),
 					   (float) ('y' == axis),
 					   (float) ('z' == axis), ship_type[i].angle[j]);
-			mesh_rotate(ship_mesh_map[i], &q);
+			rotate_model(ship_mesh_map[i], &q);
 		}
-		mesh_scale(ship_mesh_map[i], SHIP_MESH_SCALE * ship_type[i].extra_scaling);
+		scale_model(ship_mesh_map[i], SHIP_MESH_SCALE * ship_type[i].extra_scaling);
 		if (ship_mesh_map[i]) {
 			int decimation_factor = ship_type[i].decimation_factor;
 			int min_tris = ship_type[i].min_tris;

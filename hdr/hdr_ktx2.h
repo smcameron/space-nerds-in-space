@@ -31,4 +31,10 @@ unsigned int hdr_ktx2_load_cubemap(const char *path);
  * or 0. */
 int hdr_ktx2_load_face(unsigned int face, const char *path, int srgb);
 
+/* A 2-D KTX2 file of BC4, BC5 or BC7 blocks with all its mipmaps, rows bottom first, as
+ * compress_maps writes them, as a texture that repeats; or 0.  Files with the same contents share
+ * one texture, as many ships have the same tiles of bare paint and worn metal: never delete one.
+ * Sets *missing to whether there is no such file, which is not an error. */
+unsigned int hdr_ktx2_load(const char *path, int srgb, int *missing);
+
 #endif

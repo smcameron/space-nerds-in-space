@@ -27,6 +27,7 @@
 #include "hdr_ktx2.h"
 
 #define VK_FORMAT_R16G16B16A16_SFLOAT 97
+#define VK_FORMAT_BC4_UNORM_BLOCK 139
 #define VK_FORMAT_BC5_UNORM_BLOCK 141
 #define VK_FORMAT_BC6H_UFLOAT_BLOCK 143
 #define VK_FORMAT_BC7_UNORM_BLOCK 145
@@ -195,4 +196,135 @@ out:
 	free(data);
 	fclose(f);
 	return loaded;
+}
+
+#define MAX_SHARED 4096
+
+static struct {
+	uint64_t hash;
+	size_t size;
+	int srgb;
+	GLuint id;
+} shared[MAX_SHARED];
+static int nshared;
+
+static unsigned char *read_file(const char *path, size_t *size, int *missing)
+{
+	unsigned char *data = NULL;
+	FILE *f = fopen(path, "rb");
+	long n;
+
+	*missing = f == NULL;
+	if (!f)
+		return NULL;
+	n = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : 0;
+	if (n > HEADER_SIZE && fseek(f, 0, SEEK_SET) == 0) {
+		data = malloc((size_t) n);
+		if (data && fread(data, 1, (size_t) n, f) != (size_t) n) {
+			free(data);
+			data = NULL;
+		}
+		*size = (size_t) n;
+	}
+	fclose(f);
+	return data;
+}
+
+/* FNV-1a, eight bytes at a time, for speed. */
+static uint64_t hash_of(const unsigned char *data, size_t size)
+{
+	uint64_t h = 0xcbf29ce484222325ull, v;
+	size_t i;
+
+	for (i = 0; i + 8 <= size; i += 8) {
+		memcpy(&v, data + i, 8);
+		h = (h ^ v) * 0x100000001b3ull;
+		h ^= h >> 32;
+	}
+	for (; i < size; i++)
+		h = (h ^ data[i]) * 0x100000001b3ull;
+	return h;
+}
+
+/* Every level into the 2-D texture bound.  Returns how many, or 0. */
+static int upload_2d(const unsigned char *data, size_t size, int srgb)
+{
+	uint32_t vk = get32(data + 12), w = get32(data + 20), h = get32(data + 24);
+	uint32_t levels = get32(data + 40), block = vk == VK_FORMAT_BC4_UNORM_BLOCK ? 8 : 16, i;
+	GLenum format;
+
+	if (vk == VK_FORMAT_BC4_UNORM_BLOCK)
+		format = GL_COMPRESSED_RED_RGTC1;
+	else if (vk == VK_FORMAT_BC5_UNORM_BLOCK)
+		format = GL_COMPRESSED_RG_RGTC2;
+	else if (vk == VK_FORMAT_BC7_UNORM_BLOCK)
+		format = srgb ? GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_ARB : GL_COMPRESSED_RGBA_BPTC_UNORM_ARB;
+	else
+		return 0;
+	if (memcmp(data, "\xabKTX 20\xbb\r\n\x1a\n", 12) != 0 || w == 0 || h == 0 || w > MAX_WIDTH ||
+			h > MAX_WIDTH || get32(data + 28) != 0 || get32(data + 32) != 0 ||
+			get32(data + 36) != 1 || get32(data + 44) != 0 || levels == 0 ||
+			levels > MAX_LEVELS || HEADER_SIZE + 24ul * levels > size)
+		return 0;
+	while (glGetError() != GL_NO_ERROR)
+		;
+	for (i = 0; i < levels; i++) {
+		uint64_t offset = get64(data + HEADER_SIZE + 24 * i);
+		uint32_t lw = w >> i ? w >> i : 1, lh = h >> i ? h >> i : 1;
+		uint64_t need = (uint64_t) ((lw + 3) / 4) * ((lh + 3) / 4) * block;
+
+		if (offset > size || need > size - offset)
+			return 0;
+		glCompressedTexImage2D(GL_TEXTURE_2D, (GLint) i, format, (GLsizei) lw, (GLsizei) lh, 0,
+					(GLsizei) need, data + offset);
+	}
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint) levels - 1);
+	if (format == GL_COMPRESSED_RED_RGTC1) {	/* grey */
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_RED);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+	}
+	return glGetError() == GL_NO_ERROR ? (int) levels : 0;
+}
+
+unsigned int hdr_ktx2_load(const char *path, int srgb, int *missing)
+{
+	unsigned char *data;
+	size_t size = 0;
+	uint64_t hash;
+	GLuint id;
+	int i;
+
+	data = read_file(path, &size, missing);
+	if (!data)
+		return 0;
+	hash = hash_of(data, size);
+	for (i = 0; i < nshared; i++) {
+		if (shared[i].hash == hash && shared[i].size == size && shared[i].srgb == srgb) {
+			free(data);
+			return shared[i].id;
+		}
+	}
+	glGenTextures(1, &id);
+	glBindTexture(GL_TEXTURE_2D, id);
+	if (!upload_2d(data, size, srgb)) {
+		fprintf(stderr, "ktx2: %s is not whole, or not BC4, BC5 or BC7, or this card cannot take it\n",
+			path);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		glDeleteTextures(1, &id);
+		free(data);
+		return 0;
+	}
+	free(data);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	if (nshared < MAX_SHARED) {
+		shared[nshared].hash = hash;
+		shared[nshared].size = size;
+		shared[nshared].srgb = srgb;
+		shared[nshared++].id = id;
+	}
+	return id;
 }

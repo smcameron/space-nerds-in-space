@@ -361,7 +361,7 @@ COMMON_GRAPH_OBJS=graph_dev_texture_cache.o graph_dev_mesh_cache.o graph_dev_con
 ifeq (${USE_GLES},0)
 GLADCFLAGS=-Iextern/glad/include
 # The HDR renderer, which only desktop OpenGL can run
-HDR_OBJS=hdr_entities.o hdr_renderer.o hdr_gl.o hdr_blackbody.o hdr_ktx2.o hdr_planets.o mesh_slide.o
+HDR_OBJS=hdr_entities.o hdr_renderer.o hdr_gl.o hdr_blackbody.o hdr_ktx2.o hdr_planets.o hdr_models.o mesh_slide.o mesh_slide_file.o
 GRAPH_OBJS=glad-gl.o graph_dev_opengl.o ${COMMON_GRAPH_OBJS} opengl_cap.o ${HDR_OBJS}
 else
 GLADCFLAGS=-Iextern/glad-es/include -DUSE_GLES=1
@@ -468,7 +468,7 @@ SERVERPROGS=bin/ssgl_server bin/snis_server bin/snis_multiverse
 BINPROGS=${SERVERPROGS} bin/snis_client bin/snis_text_to_speech.sh \
 		bin/lsssgl bin/snis_arduino bin/snis_launcher bin/snis-console \
 		bin/snis_update_assets bin/update_assets_from_launcher.sh bin/snis_web_gateway
-UTILPROGS=util/mask_clouds util/cloud-mask-normalmap bin/mesh_viewer bin/shadow_lab bin/star_light_preview util/sample_image_colors \
+UTILPROGS=util/mask_clouds util/cloud-mask-normalmap bin/mesh_viewer bin/shadow_lab bin/make_slide_mesh bin/star_light_preview util/sample_image_colors \
 		util/generate_solarsystem_positions bin/nebula_noise bin/generate_skybox bin/earthlike
 TESTPROGS=bin/test-matrix bin/test-mathutils bin/test-space-partition \
 		bin/test_marshal bin/test-quat bin/test-fleet bin/test-mtwist \
@@ -477,7 +477,7 @@ TESTPROGS=bin/test-matrix bin/test-mathutils bin/test-space-partition \
 		bin/test_key_value_parser bin/test_stringutils bin/test_lock_dir \
 		bin/test_transport_contract bin/test_snis_ship_type \
 		bin/test_nonuniform_random_sampler bin/test_starbase_metadata \
-		bin/test_ssgl_addrs bin/test-scram
+		bin/test_ssgl_addrs bin/test-scram bin/test_mesh_slide_file
 FUZZPROGS=fuzz_obj_parser fuzz_snis_read_ship_types \
 		fuzz_solarsystem_asset_spec_read fuzz_read_thrust_attachments \
 		fuzz_process_manifest fuzz_read_joystick_config \
@@ -712,11 +712,23 @@ $(OD)/%.o:	%.c Makefile ${ODT}
 $(OD)/graph_dev_%.o:	graph_dev/%.c Makefile ${ODT}
 	$(Q)$(SDLCOMPILE)
 
-$(OD)/hdr_%.o:	hdr/hdr_%.c Makefile ${ODT}
+# Makefile.depend does not know of these: any header may be one of theirs.
+HDR_HEADERS=$(wildcard hdr/*.h) $(wildcard *.h)
+
+$(OD)/hdr_%.o:	hdr/hdr_%.c ${HDR_HEADERS} Makefile ${ODT}
 	$(Q)$(SDLCOMPILE)
 
-$(OD)/mesh_slide.o:	hdr/mesh_slide.c Makefile ${ODT}
+$(OD)/mesh_slide.o:	hdr/mesh_slide.c ${HDR_HEADERS} Makefile ${ODT}
 	$(Q)$(COMPILE)
+
+$(OD)/mesh_slide_file.o:	hdr/mesh_slide_file.c ${HDR_HEADERS} Makefile ${ODT}
+	$(Q)$(COMPILE)
+
+MAKESLIDEMESHOBJS=${OD}/mesh_slide.o ${OD}/mesh_slide_file.o mikktspace/mikktspace.o ${OD}/string-utils.o \
+		${OD}/stl_parser.o ${OD}/mesh.o ${OD}/mtwist.o ${OD}/mathutils.o ${OD}/matrix.o \
+		${OD}/quat.o ${OD}/open-simplex-noise.o ${OD}/stacktrace.o
+bin/make_slide_mesh:	make_slide_mesh.c ${MAKESLIDEMESHOBJS} Makefile ${BIN}
+	$(Q)echo "  LINK $@" && $(CC) ${MYCFLAGS} ${SDLCFLAGS} -o $@ make_slide_mesh.c ${MAKESLIDEMESHOBJS} -lm
 
 $(SDLCOMPILE_OBJS): $(OD)/%.o:	%.c Makefile ${ODT}
 	$(Q)$(SDLCOMPILE)
@@ -1228,6 +1240,10 @@ bin/test_mesh_fracture:	test_mesh_fracture.c ${MESH_FRACTURE_TEST_OBJS} Makefile
 
 bin/test_wled:	test_wled.c ${OD}/snis_wled.o Makefile ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ test_wled.c ${OD}/snis_wled.o
+
+bin/test_mesh_slide_file:	hdr/mesh_slide_file.c ${OD}/mesh_slide.o ${OD}/quat.o ${OD}/matrix.o ${OD}/mathutils.o ${OD}/mtwist.o Makefile ${BIN}
+	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -DTEST_MESH_SLIDE_FILE -o $@ hdr/mesh_slide_file.c \
+		${OD}/mesh_slide.o ${OD}/quat.o ${OD}/matrix.o ${OD}/mathutils.o ${OD}/mtwist.o -lm
 
 bin/test_solarsystem_config:	test_solarsystem_config.c ${OD}/solarsystem_config.o ${OD}/string-utils.o ${OD}/stacktrace.o ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ $< ${OD}/solarsystem_config.o ${OD}/string-utils.o ${OD}/stacktrace.o

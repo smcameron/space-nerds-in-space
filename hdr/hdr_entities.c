@@ -42,6 +42,7 @@
 #include "hdr_renderer.h"
 #include "hdr_ktx2.h"
 #include "hdr_planets.h"
+#include "hdr_models.h"
 #include "hdr_entities.h"
 
 #define MAX_IRRADIANCE_RATIO 4096.0f	/* 64 times nearer than the reference distance */
@@ -270,7 +271,8 @@ int hdr_render_entities(struct entity_context *cx)
 			}
 			continue;	/* the sky has the star's disc in it */
 		}
-		if (textures_ready(d->material))
+		hdr_model_dress(d);
+		if (d->slide || textures_ready(d->material))
 			scene.ndrawables++;
 	}
 
@@ -297,6 +299,7 @@ int hdr_render_entities(struct entity_context *cx)
 	memcpy(scene.star_color, cx->star_color, sizeof(scene.star_color));
 
 	graph_dev_begin_other_renderer(&target.fbo, &target.x, &target.y, &target.width, &target.height);
+	hdr_models_load_some();
 	if (!sky_tried)
 		last_sky = 0;	/* a new texture may be given an old one's number */
 	scene.sky = sky_to_draw();
