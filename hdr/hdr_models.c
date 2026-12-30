@@ -46,6 +46,7 @@
 #include "hdr_models.h"
 
 #define MAX_MODELS 256
+#define MAX_RACES 16
 
 enum model_state { UNWANTED, HIDDEN, ANY_ROCK, LOADING, READY, FAILED };
 
@@ -53,6 +54,8 @@ static struct hdr_model {
 	char file[64];			/* the game's */
 	char prefix[PATH_MAX];		/* ours */
 	char part[32];			/* of them, or "" for the whole */
+	unsigned int race;		/* whose design it is, if it is a ship: from 1, or 0 */
+	unsigned int only_for;		/* the race that it is for, or 0 for any without its own */
 	const struct mesh *game_mesh;	/* NULL until the game has read it */
 	int jet;			/* enum hdr_jet_kind */
 	float jet_wide;
@@ -135,10 +138,27 @@ static void read_jet(struct hdr_model *h, const char *text)
 	fprintf(stderr, "hdr_models: no jet is called %s\n", word);
 }
 
+static char race_name[MAX_RACES][32];
+
+/* The number of the race of this name, from 1; 0 if there are too many. */
+static unsigned int race_number(const char *name)
+{
+	int i;
+
+	for (i = 0; i < MAX_RACES; i++) {
+		if (!race_name[i][0])
+			snprintf(race_name[i], sizeof(race_name[i]), "%s", name);
+		if (strcmp(race_name[i], name) == 0)
+			return i + 1;
+	}
+	fprintf(stderr, "hdr_models: too many races for %s\n", name);
+	return 0;
+}
+
 void hdr_models_read_list(const char *asset_dir)
 {
-	char path[PATH_MAX + 32], line[1024], file[64], prefix[512], jet[32];
-	char *plus;
+	char path[PATH_MAX + 32], line[1024], file[64], prefix[512], jet[32], race[32];
+	char *plus, *colon;
 	int n;
 	FILE *f;
 
@@ -152,7 +172,7 @@ void hdr_models_read_list(const char *asset_dir)
 
 		if (line[0] == '#')
 			continue;
-		n = sscanf(line, "%63s %511s %31s", file, prefix, jet);
+		n = sscanf(line, "%63s %511s %31s %31s", file, prefix, jet, race);
 		if (n < 2)
 			continue;
 		memset(h, 0, sizeof(*h));
@@ -170,16 +190,23 @@ void hdr_models_read_list(const char *asset_dir)
 		}
 		if (strncmp(file, "rock:", 5) == 0) {
 			h->rock = file[5];
-			h->brightness = n == 3 ? (float) atof(jet) : 1.0f;
+			h->brightness = n >= 3 ? (float) atof(jet) : 1.0f;
 			nmodels++;
 			continue;
+		}
+		if (n >= 4)
+			h->race = race_number(race);
+		colon = strchr(h->file, ':');
+		if (colon) {
+			h->only_for = race_number(colon + 1);
+			*colon = '\0';
 		}
 		plus = strrchr(h->prefix, '+');
 		if (plus) {
 			snprintf(h->part, sizeof(h->part), "-%s", plus + 1);
 			*plus = '\0';
 		}
-		read_jet(h, n == 3 ? jet : "game");
+		read_jet(h, n >= 3 ? jet : "game");
 		snprintf(path, sizeof(path), "%s-ports.h", h->prefix);
 		h->ports = read_thrust_attachments(path, 1.0f);
 		nmodels++;
@@ -189,14 +216,16 @@ void hdr_models_read_list(const char *asset_dir)
 
 void hdr_model_attach(const struct mesh *m, const char *file)
 {
-	int i;
+	int i, found = 0;
 
-	for (i = 0; i < nmodels; i++) {
+	for (i = 0; i < nmodels; i++) {		/* the races' own too */
 		if (!model[i].game_mesh && strcmp(model[i].file, file) == 0) {
 			model[i].game_mesh = m;
-			return;
+			found = 1;
 		}
 	}
+	if (found)
+		return;
 	/* The game reads some files more than once, for ship types that differ in little else:
 	 * each is a model of its own. */
 	for (i = 0; i < nmodels && nmodels < MAX_MODELS; i++) {
@@ -207,7 +236,10 @@ void hdr_model_attach(const struct mesh *m, const char *file)
 			memcpy(h->file, model[i].file, sizeof(h->file));
 			memcpy(h->prefix, model[i].prefix, sizeof(h->prefix));
 			memcpy(h->part, model[i].part, sizeof(h->part));
-			h->state = model[i].state;
+			h->state = model[i].state == HIDDEN || model[i].state == ANY_ROCK ?
+					model[i].state : UNWANTED;
+			h->race = model[i].race;
+			h->only_for = model[i].only_for;
 			h->jet = model[i].jet;
 			h->jet_wide = model[i].jet_wide;
 			h->ports = model[i].ports;
@@ -217,19 +249,33 @@ void hdr_model_attach(const struct mesh *m, const char *file)
 	}
 }
 
-static struct hdr_model *lookup(const struct mesh *m)
+/* The race's own, if it has one. */
+static struct hdr_model *lookup(const struct mesh *m, unsigned int race)
 {
+	struct hdr_model *any = NULL;
 	int i;
 
-	for (i = 0; i < nmodels; i++)
-		if (m && model[i].game_mesh == m)
+	for (i = 0; i < nmodels; i++) {
+		if (!m || model[i].game_mesh != m)
+			continue;
+		if (model[i].only_for && model[i].only_for == race)
 			return &model[i];
-	return NULL;
+		if (!model[i].only_for && !any)
+			any = &model[i];
+	}
+	return any;
 }
 
-struct thrust_attachment_point *hdr_model_ports(const struct mesh *m)
+unsigned int hdr_model_race(const struct mesh *m)
 {
-	struct hdr_model *h = lookup(m);
+	const struct hdr_model *h = lookup(m, 0);
+
+	return h ? h->race : 0;
+}
+
+struct thrust_attachment_point *hdr_model_ports(const struct mesh *m, unsigned int race)
+{
+	struct hdr_model *h = lookup(m, race);
 
 	return h ? h->ports : NULL;
 }
@@ -478,7 +524,7 @@ static struct hdr_model *choose_rock(unsigned int variant, float *skew)
 int hdr_model_dress(struct hdr_drawable *d, const struct entity *e)
 {
 	/* Not e->m, as when it is small that may be a simpler mesh that the game made of it. */
-	struct hdr_model *h = lookup(e->high_poly);
+	struct hdr_model *h = lookup(e->high_poly, e->variant);
 	float skew[3] = { 0.0f, 0.0f, 0.0f }, size;
 
 	if (!h)
@@ -602,7 +648,7 @@ void hdr_jet_dress(struct hdr_drawable *d, const struct entity_context *cx, cons
 			d->material->billboard_type == MATERIAL_BILLBOARD_TYPE_SPHERICAL;
 	if (!flare && (d->material->type != MATERIAL_EXHAUST_PLUME || njets >= room_for_jets))
 		return;
-	h = lookup(e->parent->high_poly);
+	h = lookup(e->parent->high_poly, e->parent->variant);
 	ship = (int) (e->parent - cx->entity_list);
 	if (!h || h->jet == HDR_JET_GAME || ship < 0 || ship >= room_for_jets || e->scale.v.y <= 0.0f)
 		return;

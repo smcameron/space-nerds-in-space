@@ -1554,13 +1554,24 @@ static void read_thrust_attachment_points(char *dir, char *model_path, int shipt
 	return;
 }
 
-/* Where the engines of what is drawn for M are, which are at AP on M itself: the HDR renderer may draw
- * another model, with its engines elsewhere. */
-static struct thrust_attachment_point *thrust_ports_as_drawn(__attribute__((unused)) const struct mesh *m,
-			struct thrust_attachment_point *ap)
+/* The race whose design this type of ship is, for the HDR renderer to draw what comes from such a ship
+ * to match; 0 if it is not known, or is NO_SHIP_TYPE. */
+static unsigned int ship_design_race(__attribute__((unused)) int shiptype)
 {
 #ifndef USE_GLES
-	struct thrust_attachment_point *other = use_hdr ? hdr_model_ports(m) : NULL;
+	if (shiptype >= 0 && shiptype < nshiptypes)
+		return hdr_model_race(ship_mesh_map[shiptype]);
+#endif
+	return 0;
+}
+
+/* Where the engines of what is drawn for M are, which are at AP on M itself: the HDR renderer may draw
+ * another model, with its engines elsewhere, and one for each race whose ships M may come from. */
+static struct thrust_attachment_point *thrust_ports_as_drawn(__attribute__((unused)) const struct mesh *m,
+			__attribute__((unused)) unsigned int race, struct thrust_attachment_point *ap)
+{
+#ifndef USE_GLES
+	struct thrust_attachment_point *other = use_hdr ? hdr_model_ports(m, race) : NULL;
 
 	if (other)
 		return other;
@@ -1573,7 +1584,7 @@ static struct thrust_attachment_point *ship_thrust_attachment_point(int shiptype
 	/* since range of shiptype is determined runtime by reading a file... */
 	if (shiptype < 0 || shiptype >= nshiptypes)
 		return NULL;
-	return thrust_ports_as_drawn(ship_mesh_map[shiptype], ship_thrust_attachment_points[shiptype]);
+	return thrust_ports_as_drawn(ship_mesh_map[shiptype], 0, ship_thrust_attachment_points[shiptype]);
 }
 
 static void add_ship_thrust_entities(struct entity *thrust_entity[], int *nthrust_entities,
@@ -1769,6 +1780,7 @@ static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, d
 	struct entity *e;
 	struct entity *thrust_entity[2];
 	int nthrust_ports = 0;
+	unsigned int race = ship_design_race(shiptype);
 #if 0
 	struct snis_entity *myship;
 #endif
@@ -1779,8 +1791,10 @@ static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, d
 		if (e) {
 			set_render_style(e, missile_render_style);
 			update_entity_material(e, &missile_material);
+			update_entity_variant(e, race);
 			add_thrust_entities(thrust_entity, &nthrust_ports, ecx, e,
-						thrust_ports_as_drawn(missile_mesh, missile_thrust_attachment_point),
+						thrust_ports_as_drawn(missile_mesh, race,
+							missile_thrust_attachment_point),
 						36, 0);
 		}
 		i = add_generic_object(id, timestamp, x, y, z, 0.0, 0.0, 0.0, orientation, OBJTYPE_MISSILE, 1, e);
@@ -1813,7 +1827,7 @@ static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, d
 
 		update_generic_object(i, timestamp, x, y, z, 0.0, 0.0, 0.0, orientation, 1);
 		struct thrust_attachment_point *ap =
-			thrust_ports_as_drawn(missile_mesh, missile_thrust_attachment_point);
+			thrust_ports_as_drawn(missile_mesh, race, missile_thrust_attachment_point);
 
 		for (j = 0; j < 2; j++) {
 			struct entity *t = go[i].tsd.missile.thrust_entity[j];
@@ -2305,7 +2319,10 @@ static int update_turret(uint32_t id, uint32_t timestamp, double x, double y, do
 		i = add_generic_object(id, timestamp, x, y, z, 0.0, 0.0, 0.0, orientation, OBJTYPE_TURRET, 1, e);
 		if (i < 0)
 			return i;
+		update_entity_variant(e, ship_design_race(shiptype));
 		go[i].tsd.turret.turret_base_entity = add_entity(ecx, base_mesh, x, y, z, color);
+		if (go[i].tsd.turret.turret_base_entity)
+			update_entity_variant(go[i].tsd.turret.turret_base_entity, ship_design_race(shiptype));
 	}
 	go[i].tsd.turret.health = health;
 	go[i].tsd.turret.turret_type = turret_type;
@@ -2390,8 +2407,10 @@ static int update_warp_core(uint32_t id, uint32_t timestamp, double x, double y,
 		 */
 		orientation = random_orientation[id % NRANDOM_ORIENTATIONS];
 		e = add_entity(ecx, warp_core_mesh, x, y, z, WARP_CORE_COLOR);
-		if (e)
+		if (e) {
 			update_entity_material(e, &warpgate_material); /* re-use warp gate material for now */
+			update_entity_variant(e, ship_design_race(shiptype));
+		}
 		i = add_generic_object(id, timestamp, x, y, z, 0, 0, 0,
 				&orientation, OBJTYPE_WARP_CORE, 1, e);
 		if (i < 0)
@@ -12356,6 +12375,7 @@ static void show_weapons_camera_view(void)
 	turret_recoil_amount = turret_recoil_amount * 0.5f;
 	if (turret_entity) {
 		update_entity_orientation(turret_entity, &camera_orientation);
+		update_entity_variant(turret_entity, ship_design_race(o->tsd.ship.shiptype));
 		set_render_style(turret_entity, RENDER_NORMAL);
 		entity_set_in_shade(turret_entity, object_in_shade(o));
 	}
@@ -12526,6 +12546,7 @@ static struct entity *main_view_add_player_ship_entity(struct snis_entity *o, in
 
 	if (turret_base) {
 		update_entity_orientation(turret_base, &identity_quat);
+		update_entity_variant(turret_base, ship_design_race(o->tsd.ship.shiptype));
 		update_entity_parent(ecx, turret_base, player_ship);
 		entity_set_in_shade(turret_base, object_in_shade(o));
 		set_render_style(turret_base, render_style);
@@ -12536,6 +12557,7 @@ static struct entity *main_view_add_player_ship_entity(struct snis_entity *o, in
 	if (turret) {
 		/* TODO: this should probably happen in interpolate_oriented_object */
 		update_entity_orientation(turret, &o->tsd.ship.weap_orientation);
+		update_entity_variant(turret, ship_design_race(o->tsd.ship.shiptype));
 		if (turret_base)
 			update_entity_parent(ecx, turret, turret_base);
 		entity_set_in_shade(turret, object_in_shade(o));

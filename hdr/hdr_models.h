@@ -49,6 +49,13 @@ struct thrust_attachment_point;
  * A model in two parts that move apart from each other, as a turret's gun and base do, has one set
  * of maps: pbr/turret/turret+gun is the mesh turret-gun.slide with the maps of turret.
  *
+ * A fourth word on a ship's line is the race whose design it is.  What comes from a ship may then have
+ * a model for each race, with the race's name after its file's; the line without one is for the rest:
+ *
+ *	destroyer.stl pbr/destroyer/destroyer blade Zarkon
+ *	missile.stl pbr/missile/missile
+ *	missile.stl:Zarkon pbr/missile-z/missile-z blade
+ *
  * "none" in place of the files' name is a model that is not to be drawn at all: a part that the
  * detailed ones have of their own.
  *
@@ -70,8 +77,12 @@ void hdr_models_read_list(const char *asset_dir);
 /* The game has read model file FILE as M. */
 void hdr_model_attach(const struct mesh *m, const char *file);
 
-/* Where the engines of what is drawn for M are, or NULL if that is M. */
-struct thrust_attachment_point *hdr_model_ports(const struct mesh *m);
+/* The race whose design the ship with mesh M is, for hdr_model_ports() and as the variant of an entity
+ * that comes from such a ship; 0 if the list does not say. */
+unsigned int hdr_model_race(const struct mesh *m);
+
+/* Where the engines of what is drawn for M are, if it is from a ship of that race, or NULL if that is M. */
+struct thrust_attachment_point *hdr_model_ports(const struct mesh *m, unsigned int race);
 
 /* The solar system is now the one of this name, and has this kind of rock (0: go by the name). */
 void hdr_models_set_system(const char *name, char rock);
