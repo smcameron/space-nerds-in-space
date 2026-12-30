@@ -14304,6 +14304,16 @@ static uint8_t ship_type_of(uint32_t id)
 	return go[i].tsd.ship.shiptype;
 }
 
+/* Whose crew the ship with this id has: they fit their own missiles and warp core, whoever built it. */
+static uint8_t crew_of(uint32_t id)
+{
+	int i = lookup_by_id(id);
+
+	if (i < 0 || (go[i].type != OBJTYPE_NPCSHIP && go[i].type != OBJTYPE_BRIDGE))
+		return NO_CREW;
+	return go[i].sdata.faction;
+}
+
 static int add_warp_core(double x, double y, double z,
 				double vx, double vy, double vz,
 				uint16_t countdown_timer, uint32_t ship_id)
@@ -14325,6 +14335,7 @@ static int add_warp_core(double x, double y, double z,
 	go[i].tsd.warp_core.countdown_timer = countdown_timer;
 	go[i].tsd.warp_core.ship_id = ship_id;
 	go[i].tsd.warp_core.ship_type = ship_type_of(ship_id);
+	go[i].tsd.warp_core.crew = crew_of(ship_id);
 	go[i].alive = 1;
 	go[i].orientation = random_orientation[go[i].id % NRANDOM_ORIENTATIONS];
 	go[i].tsd.warp_core.rotational_velocity = random_spin[go[i].id % NRANDOM_SPINS];
@@ -15640,6 +15651,7 @@ static int add_missile(double x, double y, double z, double vx, double vy, doubl
 	go[i].tsd.missile.target_id = target_id;
 	go[i].tsd.missile.origin = origin_id;
 	go[i].tsd.missile.ship_type = ship_type_of(origin_id);
+	go[i].tsd.missile.crew = crew_of(origin_id);
 	go[i].tsd.missile.targeted_system = targeted_system;
 	return i;
 }
@@ -28739,12 +28751,12 @@ static void send_update_coolant_model_data(struct game_client *c,
 static void send_update_warp_core(struct game_client *c,
 		struct snis_entity *o)
 {
-	pb_queue_to_client(c, snis_opcode_pkt("bwwSSSb", OPCODE_UPDATE_WARP_CORE,
+	pb_queue_to_client(c, snis_opcode_pkt("bwwSSSbb", OPCODE_UPDATE_WARP_CORE,
 					o->id, o->timestamp,
 					o->x, (int32_t) UNIVERSE_DIM,
 					o->y, (int32_t) UNIVERSE_DIM,
 					o->z, (int32_t) UNIVERSE_DIM,
-					o->tsd.warp_core.ship_type));
+					o->tsd.warp_core.ship_type, o->tsd.warp_core.crew));
 }
 
 static void send_update_ship_packet(struct game_client *c,
@@ -29082,12 +29094,12 @@ static void send_update_torpedo_packet(struct game_client *c,
 
 static void send_update_missile_packet(struct game_client *c, struct snis_entity *o)
 {
-	pb_queue_to_client(c, snis_opcode_pkt("bwwSSSQb", OPCODE_UPDATE_MISSILE, o->id, o->timestamp,
+	pb_queue_to_client(c, snis_opcode_pkt("bwwSSSQbb", OPCODE_UPDATE_MISSILE, o->id, o->timestamp,
 					o->x, (int32_t) UNIVERSE_DIM,
 					o->y, (int32_t) UNIVERSE_DIM,
 					o->z, (int32_t) UNIVERSE_DIM,
 					&o->orientation,
-					o->tsd.missile.ship_type));
+					o->tsd.missile.ship_type, o->tsd.missile.crew));
 }
 
 static void send_update_laser_packet(struct game_client *c,

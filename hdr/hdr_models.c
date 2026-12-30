@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <math.h>
 #include <time.h>
 
@@ -152,6 +153,16 @@ static unsigned int race_number(const char *name)
 			return i + 1;
 	}
 	fprintf(stderr, "hdr_models: too many races for %s\n", name);
+	return 0;
+}
+
+unsigned int hdr_model_race_named(const char *name)
+{
+	int i;
+
+	for (i = 0; i < MAX_RACES && race_name[i][0]; i++)
+		if (strcasecmp(race_name[i], name) == 0)
+			return i + 1;
 	return 0;
 }
 

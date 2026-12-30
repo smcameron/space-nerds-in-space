@@ -81,6 +81,9 @@ void hdr_model_attach(const struct mesh *m, const char *file);
  * that comes from such a ship; 0 if the list does not say. */
 unsigned int hdr_model_race(const struct mesh *m);
 
+/* The race of this name, in any case, as the game has factions in capitals; 0 if the list has none of its designs. */
+unsigned int hdr_model_race_named(const char *name);
+
 /* Where the engines of what is drawn for M are, if it is from a ship of that race, or NULL if that is M. */
 struct thrust_attachment_point *hdr_model_ports(const struct mesh *m, unsigned int race);
 

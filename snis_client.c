@@ -1565,6 +1565,19 @@ static unsigned int ship_design_race(__attribute__((unused)) int shiptype)
 	return 0;
 }
 
+/* The race whose make a ship's missiles and warp core are: its crew's, whoever built the ship, but the
+ * ship's own if theirs have no design of their own, as with neutral ships. */
+static unsigned int crews_race(__attribute__((unused)) uint8_t crew, int shiptype)
+{
+#ifndef USE_GLES
+	unsigned int race = crew < nfactions() ? hdr_model_race_named(faction_name(crew)) : 0;
+
+	if (race)
+		return race;
+#endif
+	return ship_design_race(shiptype);
+}
+
 /* Where the engines of what is drawn for M are, which are at AP on M itself: the HDR renderer may draw
  * another model, with its engines elsewhere, and one for each race whose ships M may come from. */
 static struct thrust_attachment_point *thrust_ports_as_drawn(__attribute__((unused)) const struct mesh *m,
@@ -1774,13 +1787,13 @@ static void add_thrust_entities(struct entity *thrust_entity[],
 		struct thrust_attachment_point *ap, int impulse, const int thrust_material_index);
 
 static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, double z,
-			union quat *orientation, uint8_t shiptype)
+			union quat *orientation, uint8_t shiptype, uint8_t crew)
 {
 	int i;
 	struct entity *e;
 	struct entity *thrust_entity[2];
 	int nthrust_ports = 0;
-	unsigned int race = ship_design_race(shiptype);
+	unsigned int race = crews_race(crew, shiptype);
 #if 0
 	struct snis_entity *myship;
 #endif
@@ -1802,6 +1815,7 @@ static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, d
 			return i;
 		go[i].tsd.missile.target_id = (uint32_t) -1;
 		go[i].tsd.missile.ship_type = shiptype;
+		go[i].tsd.missile.crew = crew;
 		if (e && nthrust_ports == 2) { /* one for thrust, one for flare */
 			go[i].tsd.missile.thrust_entity[0] = thrust_entity[0];
 			go[i].tsd.missile.thrust_entity[1] = thrust_entity[1];
@@ -2393,7 +2407,7 @@ static int update_asteroid_minerals(uint32_t id, uint8_t carbon, uint8_t nickeli
 }
 
 static int update_warp_core(uint32_t id, uint32_t timestamp, double x, double y, double z,
-			uint8_t shiptype)
+			uint8_t shiptype, uint8_t crew)
 {
 	int i;
 	struct entity *e;
@@ -2409,7 +2423,7 @@ static int update_warp_core(uint32_t id, uint32_t timestamp, double x, double y,
 		e = add_entity(ecx, warp_core_mesh, x, y, z, WARP_CORE_COLOR);
 		if (e) {
 			update_entity_material(e, &warpgate_material); /* re-use warp gate material for now */
-			update_entity_variant(e, ship_design_race(shiptype));
+			update_entity_variant(e, crews_race(crew, shiptype));
 		}
 		i = add_generic_object(id, timestamp, x, y, z, 0, 0, 0,
 				&orientation, OBJTYPE_WARP_CORE, 1, e);
@@ -2417,6 +2431,7 @@ static int update_warp_core(uint32_t id, uint32_t timestamp, double x, double y,
 			return i;
 		o = &go[i];
 		o->tsd.warp_core.ship_type = shiptype;
+		o->tsd.warp_core.crew = crew;
 		o->tsd.warp_core.rotational_velocity = random_spin[id % NRANDOM_SPINS];
 	} else {
 		update_generic_object(i, timestamp, x, y, z, 0, 0, 0, NULL, 1);
@@ -7909,18 +7924,18 @@ static int process_update_missile_packet(void)
 	unsigned char buffer[100];
 	uint32_t id, timestamp;
 	double dx, dy, dz;
-	uint8_t shiptype;
+	uint8_t shiptype, crew;
 	union quat orientation;
 	int rc;
 
 	assert(sizeof(buffer) > sizeof(struct update_missile_packet) - sizeof(uint8_t));
-	rc = read_and_unpack_buffer(buffer, "wwSSSQb", &id, &timestamp,
+	rc = read_and_unpack_buffer(buffer, "wwSSSQbb", &id, &timestamp,
 				&dx, (int32_t) UNIVERSE_DIM, &dy, (int32_t) UNIVERSE_DIM,
-				&dz, (int32_t) UNIVERSE_DIM, &orientation, &shiptype);
+				&dz, (int32_t) UNIVERSE_DIM, &orientation, &shiptype, &crew);
 	if (rc != 0)
 		return rc;
 	pthread_mutex_lock(&universe_mutex);
-	rc = update_missile(id, timestamp, dx, dy, dz, &orientation, shiptype);
+	rc = update_missile(id, timestamp, dx, dy, dz, &orientation, shiptype, crew);
 	pthread_mutex_unlock(&universe_mutex);
 	return (rc < 0);
 }
@@ -9809,18 +9824,18 @@ static int process_update_warp_core_packet(void)
 	unsigned char buffer[100];
 	uint32_t id, timestamp;
 	double dx, dy, dz;
-	uint8_t shiptype;
+	uint8_t shiptype, crew;
 	int rc;
 
 	assert(sizeof(buffer) > sizeof(struct update_warp_core_packet) - sizeof(uint8_t));
-	rc = read_and_unpack_buffer(buffer, "wwSSSb", &id, &timestamp,
+	rc = read_and_unpack_buffer(buffer, "wwSSSbb", &id, &timestamp,
 			&dx, (int32_t) UNIVERSE_DIM,
 			&dy, (int32_t) UNIVERSE_DIM,
-			&dz, (int32_t) UNIVERSE_DIM, &shiptype);
+			&dz, (int32_t) UNIVERSE_DIM, &shiptype, &crew);
 	if (rc != 0)
 		return rc;
 	pthread_mutex_lock(&universe_mutex);
-	rc = update_warp_core(id, timestamp, dx, dy, dz, shiptype);
+	rc = update_warp_core(id, timestamp, dx, dy, dz, shiptype, crew);
 	pthread_mutex_unlock(&universe_mutex);
 	return (rc < 0);
 }
