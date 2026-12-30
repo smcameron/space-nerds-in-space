@@ -83,6 +83,15 @@ struct hdr_jet {
 	float seed;		/* apart from its neighbours */
 };
 
+/* One arc of light, on a strip that faces the camera, whose mesh's texture coordinates are its
+ * brightness there and how far across it is, -1 to 1; see hdr_shots.h. */
+struct hdr_streak {
+	float color[3];
+	float core, glow;	/* how bright the core is, and the glow round it, in weapon_nits */
+	float sharpness, falloff;	/* the core's, and the glow's */
+	float edge_fade;	/* where across the strip it starts to close to nothing */
+};
+
 struct mesh_slide;
 struct hdr_drawable {
 	struct mesh *m;
@@ -129,6 +138,9 @@ struct hdr_drawable {
 	/* An exhaust drawn as one of the races' own, in place of m, which is the
 	 * game's plume and what the others draw; NULL for anything else. */
 	const struct hdr_jet *jet;
+
+	/* A strip of light, with no material; NULL for anything else. */
+	const struct hdr_streak *streak;
 
 	/* A second light, from something in the scene that is not the star: where it is, its colour
 	 * times its intensity, zero for none, and how far it wraps round, 0 an ordinary hard

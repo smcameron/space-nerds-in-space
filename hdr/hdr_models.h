@@ -56,6 +56,10 @@ struct thrust_attachment_point;
  *	missile.stl pbr/missile/missile
  *	missile.stl:Zarkon pbr/missile-z/missile-z blade
  *
+ * And so may a ship's weapons have the look of its race, one of those in hdr_weapon_look.c:
+ *
+ *	weapons:Zarkon zarkon
+ *
  * "none" in place of the files' name is a model that is not to be drawn at all: a part that the
  * detailed ones have of their own.
  *
@@ -70,6 +74,9 @@ struct thrust_attachment_point;
  *
  * One is loaded once it is first to be drawn at more than a few pixels, by a thread that reads its
  * files, what looks largest first; until then the game's own is drawn. */
+
+/* The name of the look that this race's weapons have, or NULL for the one for all. */
+const char *hdr_model_weapons(unsigned int race);
 
 /* Read the list; no file is no list.  Call it before the models are read. */
 void hdr_models_read_list(const char *asset_dir);

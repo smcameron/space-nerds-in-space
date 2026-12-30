@@ -43,6 +43,7 @@
 #include "hdr_ktx2.h"
 #include "hdr_planets.h"
 #include "hdr_models.h"
+#include "hdr_shots.h"
 #include "hdr_entities.h"
 
 #define MAX_IRRADIANCE_RATIO 4096.0f	/* 64 times nearer than the reference distance */
@@ -245,23 +246,28 @@ int hdr_render_entities(struct entity_context *cx)
 	float nearest_sun = 0.0f, distance;
 	int i, rc, n = cx->nnear_to_far_entity_depth;
 
-	if (2 * n > room) {		/* a ship's windows are a drawable of their own */
-		struct hdr_drawable *more = realloc(scene.drawable, 2 * n * sizeof(*more));
+	if (2 * n + HDR_SHOTS_MAX_DRAWABLES > room) {	/* a ship's windows are a drawable of their own */
+		int want = 2 * n + HDR_SHOTS_MAX_DRAWABLES;
+		struct hdr_drawable *more = realloc(scene.drawable, want * sizeof(*more));
 
 		if (!more)
 			return -1;
 		scene.drawable = more;
-		room = 2 * n;
+		room = want;
 	}
 	vec3_init(&scene.light_pos, cx->light.m[0] - c->x, cx->light.m[1] - c->y, cx->light.m[2] - c->z);
 	scene.star_radius = 0.0f;
 	scene.ndrawables = 0;
 	hdr_jets_begin(cx->maxobjs);
+	hdr_shots_begin();
 	for (i = 0; i < n; i++) {
 		struct entity *e = &cx->entity_list[cx->near_to_far_entity_depth[i]];
 		struct hdr_drawable *d = &scene.drawable[scene.ndrawables];
 
+		if (hdr_shots_take(e, cx->near_to_far_entity_depth[i], c))
+			continue;
 		drawable_from_entity(d, e, c);
+		d->scale *= hdr_shots_flash_scale(e);
 		if (d->material && d->material->type == MATERIAL_SUN) {
 			float off = vec3_dist(&d->pos, &scene.light_pos);
 
@@ -304,6 +310,7 @@ int hdr_render_entities(struct entity_context *cx)
 	memcpy(scene.star_color, cx->star_color, sizeof(scene.star_color));
 
 	graph_dev_begin_other_renderer(&target.fbo, &target.x, &target.y, &target.width, &target.height);
+	hdr_shots_add(&scene, target.width, target.height);
 	hdr_models_load_some();
 	if (!sky_tried)
 		last_sky = 0;	/* a new texture may be given an old one's number */

@@ -78,7 +78,7 @@ static struct hdr_program lit_program, sky_program, resolve_program;
 static struct hdr_program smaa_edge_program, smaa_blend_program, smaa_neighbour_program;
 static struct hdr_program particle_program;	/* laser bolts, as light; pbr_particle */
 /* Today's weapons, shield hits and other effects, as light; see pbr_effect.shader. */
-static struct hdr_program sprite_program, shield_program, rim_program;
+static struct hdr_program sprite_program, shield_program, rim_program, streak_program;
 static struct hdr_program lightning_program, warpgate_program, city_program;
 static struct hdr_program by_normal_program, dust_program, line_program;
 static struct hdr_program plume_program;	/* exhaust plumes, the game's, as light */
@@ -762,6 +762,7 @@ static int load_programs(void)
 	    hdr_program_load(&rim_program, "pbr_effect", NULL, "#define RIM 1\n") != 0 ||
 	    hdr_program_load(&lightning_program, "pbr_effect", NULL, "#define LIGHTNING 1\n") != 0 ||
 	    hdr_program_load(&warpgate_program, "pbr_effect", NULL, "#define WARPGATE 1\n") != 0 ||
+	    hdr_program_load(&streak_program, "pbr_effect", NULL, "#define BEAM 1\n") != 0 ||
 	    hdr_program_load(&city_program, "pbr_effect", NULL, "#define CITY 1\n") != 0)
 		return -1;
 	if (hdr_program_load(&by_normal_program, "pbr_effect", NULL, "#define BY_NORMAL 1\n") != 0 ||
@@ -3403,6 +3404,23 @@ static void draw_nebula(const struct hdr_drawable *d, const struct gl_mesh *g)
 	}
 }
 
+/* A strip of a laser's light. */
+static void draw_streak(const struct hdr_drawable *d)
+{
+	const struct hdr_streak *s = d->streak;
+	struct hdr_program *p = &streak_program;
+	struct mat44 model;
+	struct mat44d md;
+
+	model_matrix_d(d, &model, &md);
+	effect_matrices(p, &model);
+	glUniform3fv(hdr_uniform(p, "u_Tint"), 1, s->color);
+	glUniform4f(hdr_uniform(p, "u_Profile"), s->core, s->glow, s->sharpness, s->falloff);
+	glUniform1f(hdr_uniform(p, "u_EdgeFade"), s->edge_fade);
+	glUniform1f(hdr_uniform(p, "u_Nits"), settings->weapon_nits);
+	effect_draw(p, mesh_gl(d->m));
+}
+
 /* One of the game's effects, as light; see pbr_effect.shader. */
 static void draw_game_effect(const struct hdr_drawable *d, const struct gl_mesh *g)
 {
@@ -3627,6 +3645,10 @@ static void draw_one(const struct hdr_drawable *d)
 	}
 	if (d->jet) {
 		draw_jet(d);
+		return;
+	}
+	if (d->streak) {
+		draw_streak(d);
 		return;
 	}
 	if (d->material && d->material->type == MATERIAL_TEXTURED_PARTICLE) {
@@ -3923,7 +3945,8 @@ static void draw_one(const struct hdr_drawable *d)
 
 static int is_translucent(const struct hdr_drawable *d)
 {
-	return d->alpha < 1.0f || d->gate || (d->material && (d->material->type == MATERIAL_ATMOSPHERE ||
+	return d->alpha < 1.0f || d->gate || d->streak ||
+		(d->material && (d->material->type == MATERIAL_ATMOSPHERE ||
 		d->material->type == MATERIAL_BLACK_HOLE ||
 		d->material->type == MATERIAL_TEXTURED_PARTICLE ||
 		d->material->type == MATERIAL_TEXTURED_SHIELD ||
@@ -4510,6 +4533,7 @@ void hdr_renderer_reload_shaders(void)
 	hdr_program_reload(&gate_program);
 	hdr_program_reload(&particle_program);
 	hdr_program_reload(&sprite_program);
+	hdr_program_reload(&streak_program);
 	hdr_program_reload(&shield_program);
 	hdr_program_reload(&rim_program);
 	hdr_program_reload(&lightning_program);

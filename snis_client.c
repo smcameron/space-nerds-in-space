@@ -135,6 +135,7 @@
 #include "hdr/hdr_entities.h"
 #include "hdr/hdr_planets.h"
 #include "hdr/hdr_models.h"
+#include "hdr/hdr_shots.h"
 #include "hdr/hdr_ktx2.h"
 #include "hdr/hdr_renderer.h"
 #endif
@@ -1903,6 +1904,16 @@ static int update_tractorbeam(uint32_t id, uint32_t timestamp, uint32_t origin, 
 }
 
 
+/* The race whose design the ship that fired is, if it is a ship. */
+static unsigned int shooters_race(uint32_t id)
+{
+	int i = lookup_object_by_id(id);
+
+	if (i < 0 || (go[i].type != OBJTYPE_BRIDGE && go[i].type != OBJTYPE_NPCSHIP))
+		return 0;
+	return ship_design_race(go[i].tsd.ship.shiptype);
+}
+
 static int update_laser(uint32_t id, uint32_t timestamp, uint8_t power, double x, double y, double z,
 			union quat *orientation, uint32_t ship_id)
 {
@@ -1916,6 +1927,7 @@ static int update_laser(uint32_t id, uint32_t timestamp, uint8_t power, double x
 		if (e) {
 			set_render_style(e, laserbeam_render_style);
 			update_entity_material(e, &green_phaser_material);
+			update_entity_variant(e, shooters_race(ship_id));
 		}
 		i = add_generic_object(id, timestamp, x, y, z, 0.0, 0.0, 0.0, orientation, OBJTYPE_LASER, 1, e);
 		if (i < 0)
@@ -2053,8 +2065,10 @@ static void init_laserbeam_data(struct snis_entity *o)
 				(target->z - offset.v.z) / 2.0);
 
 	o->entity = add_entity(ecx, laserbeam_mesh, o->x, o->y, o->z, color);
-	if (o->entity)
+	if (o->entity) {
 		set_render_style(o->entity, laserbeam_render_style);
+		update_entity_variant(o->entity, shooters_race(ld->origin));
+	}
 	laserbeam_move(o);
 }
 
@@ -28115,6 +28129,10 @@ static int load_static_textures(void)
 			"textures/green-spark.png", MATERIAL_BILLBOARD_TYPE_SPHERICAL, 1);
 	load_texture_mapped_unlit_material(&laserflash_material,
 			"textures/laserflash.png", MATERIAL_BILLBOARD_TYPE_SPHERICAL, 1);
+#ifndef USE_GLES
+	hdr_shots_are(&green_phaser_material, &red_laser_material, &blue_tractor_material,
+			&laserflash_material);
+#endif
 	load_texture_mapped_unlit_material(&warp_effect_material,
 			"textures/warp-effect.png", MATERIAL_BILLBOARD_TYPE_SPHERICAL, 1);
 
