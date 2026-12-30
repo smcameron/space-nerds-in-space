@@ -201,7 +201,7 @@ int snis_opcode_def_init(void)
 	rc |= init_opcode_def(OPCODE_REQUEST_ROBOT_GRIPPER, "b");
 	rc |= init_opcode_def(OPCODE_MAINSCREEN_VIEW_MODE, "bRb");
 	rc |= init_opcode_def(OPCODE_UPDATE_WORMHOLE, "bwwSSS");
-	rc |= init_opcode_def(OPCODE_UPDATE_SPACEMONSTER, "bwwSSSwQbbb");
+	rc |= init_opcode_def(OPCODE_UPDATE_SPACEMONSTER, "bwwSSSwQbbbb");
 	rc |= init_opcode_def(OPCODE_REQUEST_WEAPZOOM, "bwb");
 	/* rc |= init_opcode_def(OPCODE_REQUEST_ONESHOT_SOUND, "bhr"); */
 	rc |= init_opcode_def(OPCODE_REQUEST_REDALERT, "bb");

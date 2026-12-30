@@ -2153,7 +2153,7 @@ static void init_spacemonster_data(struct snis_entity *o)
 
 static int update_spacemonster(uint32_t id, uint32_t timestamp, double x, double y, double z,
 				uint32_t seed, union quat *orientation, uint8_t emit_intensity,
-				uint8_t head_size, uint8_t tentacle_size)
+				uint8_t head_size, uint8_t tentacle_size, uint8_t mode)
 {
 	int i;
 	struct entity *e;
@@ -2197,6 +2197,7 @@ static int update_spacemonster(uint32_t id, uint32_t timestamp, double x, double
 		fabs(sin(((float) emit_intensity / 255.0) * 2.0 * M_PI));
 	go[i].tsd.spacemonster.head_size = head_size;
 	go[i].tsd.spacemonster.tentacle_size = tentacle_size;
+	go[i].tsd.spacemonster.mode = mode;
 	return 0;
 }
 
@@ -8033,19 +8034,19 @@ static int process_update_spacemonster(void)
 	double dx, dy, dz;
 	union quat orientation;
 	int rc;
-	uint8_t emit_intensity, head_size, tentacle_size;
+	uint8_t emit_intensity, head_size, tentacle_size, mode;
 
 	assert(sizeof(buffer) > sizeof(struct update_spacemonster_packet) - sizeof(uint8_t));
-	rc = read_and_unpack_buffer(buffer, "wwSSSwQbbb", &id, &timestamp,
+	rc = read_and_unpack_buffer(buffer, "wwSSSwQbbbb", &id, &timestamp,
 				&dx, (int32_t) UNIVERSE_DIM,
 				&dy, (int32_t) UNIVERSE_DIM,
 				&dz, (int32_t) UNIVERSE_DIM, &seed, &orientation, &emit_intensity,
-				&head_size, &tentacle_size);
+				&head_size, &tentacle_size, &mode);
 	if (rc != 0)
 		return rc;
 	pthread_mutex_lock(&universe_mutex);
 	rc = update_spacemonster(id, timestamp, dx, dy, dz, seed, &orientation, emit_intensity,
-					head_size, tentacle_size);
+					head_size, tentacle_size, mode);
 	pthread_mutex_unlock(&universe_mutex);
 	return (rc < 0);
 }

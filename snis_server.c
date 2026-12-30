@@ -29207,7 +29207,7 @@ static void send_update_turret_packet(struct game_client *c,
 static void send_update_spacemonster_packet(struct game_client *c,
 	struct snis_entity *o)
 {
-	pb_queue_to_client(c, snis_opcode_pkt("bwwSSSwQbbb", OPCODE_UPDATE_SPACEMONSTER, o->id, o->timestamp,
+	pb_queue_to_client(c, snis_opcode_pkt("bwwSSSwQbbbb", OPCODE_UPDATE_SPACEMONSTER, o->id, o->timestamp,
 					o->x, (int32_t) UNIVERSE_DIM,
 					o->y, (int32_t) UNIVERSE_DIM,
 					o->z, (int32_t) UNIVERSE_DIM,
@@ -29215,7 +29215,8 @@ static void send_update_spacemonster_packet(struct game_client *c,
 					&o->orientation,
 					o->tsd.spacemonster.emit_intensity,
 					o->tsd.spacemonster.head_size,
-					o->tsd.spacemonster.tentacle_size));
+					o->tsd.spacemonster.tentacle_size,
+					o->tsd.spacemonster.mode));
 }
 
 static void fill_default_presets(int bridgeid)
