@@ -76,6 +76,13 @@ struct thrust_attachment_point;
  * it is to be.  Which of them a rock is, and how far its colour is turned from their colour, goes by
  * its entity's variant.
  *
+ * "monster" in place of it is the space monster's body, for which that one of the lines
+ *
+ *	monster:C pbr/monster-C/monster-C
+ *
+ * is drawn whose hide is like the system's kind of rock, without the limbs that the game has for its
+ * own.  monster-C.bent is its mesh, as hdr_bent_mesh.h has it.
+ *
  * One is loaded once it is first to be drawn at more than a few pixels, by a thread that reads its
  * files, what looks largest first; until then the game's own is drawn. */
 
@@ -100,6 +107,9 @@ unsigned int hdr_model_race_named(const char *name);
 
 /* Where the engines of what is drawn for M are, if it is from a ship of that race, or NULL if that is M. */
 struct thrust_attachment_point *hdr_model_ports(const struct mesh *m, unsigned int race);
+
+/* Is E one of the game's own limbs of a space monster that is drawn whole? */
+int hdr_model_is_limb(const struct entity *e);
 
 /* The solar system is now the one of this name, and has this kind of rock (0: go by the name). */
 void hdr_models_set_system(const char *name, char rock);

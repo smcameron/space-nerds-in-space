@@ -55,6 +55,7 @@
 #include "hdr_material.h"
 #include "hdr_renderer.h"
 #include "mesh_slide.h"
+#include "hdr_bent_mesh.h"
 #include "hdr_blackbody.h"
 #include "graph_dev.h"
 #include "graph_dev/mesh_cache.h"
@@ -101,6 +102,8 @@ static float lod_fade;		/* draw_one()'s u_LodFade; 0 for none */
 static struct hdr_program slide_program, slide_depth_program;
 static struct mesh_slide_level *slide_level;	/* what draw_one() draws; NULL for d->m */
 static float slide_share;			/* and how far along it is */
+/* One laid along a spine that bends: pbr_lit built with BENT. */
+static struct hdr_program bent_program, bent_depth_program;
 static void bake_fire_luminance(void);
 static void bake_blackbody_lut(void);
 static GLuint smaa_edge_fbo, smaa_edge_tex, smaa_blend_fbo, smaa_blend_tex;
@@ -507,6 +510,57 @@ static void bind_slide(const struct hdr_program *p, struct mesh_slide_level *l)
 	}
 }
 
+/* The same for one that bends, and how it is bent. */
+static void bind_bent(struct hdr_program *p, const struct hdr_bend *b, struct hdr_bent_level *l)
+{
+	static const struct {
+		const char *name;
+		int count;
+		GLenum type;
+		size_t offset;
+	} array[] = {
+		{ "a_Position", 3, GL_FLOAT, offsetof(struct hdr_bent_vertex, pos[0]) },
+		{ "a_Position2", 3, GL_FLOAT, offsetof(struct hdr_bent_vertex, pos[1]) },
+		{ "a_Position3", 3, GL_FLOAT, offsetof(struct hdr_bent_vertex, pos[2]) },
+		{ "a_TexCoord", 2, GL_FLOAT, offsetof(struct hdr_bent_vertex, uv) },
+		{ "a_Normal", 3, GL_SHORT, offsetof(struct hdr_bent_vertex, normal[0]) },
+		{ "a_Normal2", 3, GL_SHORT, offsetof(struct hdr_bent_vertex, normal[1]) },
+		{ "a_Normal3", 3, GL_SHORT, offsetof(struct hdr_bent_vertex, normal[2]) },
+		{ "a_Tangent", 4, GL_SHORT, offsetof(struct hdr_bent_vertex, tangent[0]) },
+		{ "a_Tangent2", 4, GL_SHORT, offsetof(struct hdr_bent_vertex, tangent[1]) },
+		{ "a_Tangent3", 4, GL_SHORT, offsetof(struct hdr_bent_vertex, tangent[2]) },
+	};
+	unsigned int i;
+
+	for (i = 0; i < ARRAYSIZE(array); i++)
+		glDisableVertexAttribArray(i);
+	if (!l->buffer[0]) {
+		glGenBuffers(2, l->buffer);
+		glBindBuffer(GL_ARRAY_BUFFER, l->buffer[0]);
+		glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) l->nvertices * sizeof(*l->v), l->v,
+				GL_STATIC_DRAW);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, l->buffer[1]);
+		glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr) l->nindices * sizeof(*l->index),
+				l->index, GL_STATIC_DRAW);
+	}
+	glBindBuffer(GL_ARRAY_BUFFER, l->buffer[0]);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, l->buffer[1]);
+	for (i = 0; i < ARRAYSIZE(array); i++) {
+		GLint at = glGetAttribLocation(p->id, array[i].name);
+
+		if (at < 0)
+			continue;
+		glEnableVertexAttribArray((GLuint) at);
+		glVertexAttribPointer((GLuint) at, array[i].count, array[i].type, GL_TRUE,
+				sizeof(struct hdr_bent_vertex), (void *) array[i].offset);
+	}
+	glUniform3fv(hdr_uniform(p, "u_Shape"), 1, b->shape);
+	glUniform1f(hdr_uniform(p, "u_SpineLength"), b->mesh->length);
+	glUniform3fv(hdr_uniform(p, "u_Spine"), HDR_BENT_FRAMES, &b->spine[0][0]);
+	glUniform3fv(hdr_uniform(p, "u_Ahead"), HDR_BENT_FRAMES, &b->ahead[0][0]);
+	glUniform3fv(hdr_uniform(p, "u_Back"), HDR_BENT_FRAMES, &b->back[0][0]);
+}
+
 static GLuint make_target(GLuint *fbo, GLenum format, int width, int height)
 {
 	GLuint t;
@@ -707,6 +761,8 @@ static void smaa_pass(struct hdr_program *prog, GLuint fbo, int x, int y, const 
 			"#define MAX_HITS " STRING(HDR_SHIELD_MAX_HITS) "\n" \
 			"#define MAX_MOVED " STRING(HDR_SHIELD_MAX_MOVED) "\n"
 
+#define BENT_DEFINES "#define BENT 1\n#define BENT_FRAMES " STRING(HDR_BENT_FRAMES) "\n"
+
 static int load_programs(void)
 {
 	if (hdr_program_load(&lit_program, "pbr_lit",
@@ -730,6 +786,11 @@ static int load_programs(void)
 			"csm.shader pbr_ring_shadow.glsl pbr_sun_transmittance.glsl",
 				CSM_DEFINES "#define SLIDE 1\n") != 0 ||
 	    hdr_program_load(&slide_depth_program, "pbr_slide_depth", NULL, "") != 0)
+		return -1;
+	if (hdr_program_load(&bent_program, "pbr_lit",
+			"csm.shader pbr_ring_shadow.glsl pbr_sun_transmittance.glsl pbr_bend.glsl",
+				CSM_DEFINES BENT_DEFINES) != 0 ||
+	    hdr_program_load(&bent_depth_program, "pbr_slide_depth", "pbr_bend.glsl", BENT_DEFINES) != 0)
 		return -1;
 	if (hdr_program_load_pair(&depth_program, "csm_depth.vert", "csm_depth.frag", NULL, "") != 0)
 		return -1;
@@ -1947,6 +2008,7 @@ static void render_shadow_map(const struct hdr_scene *s)
 			struct mat44 model, mvp;
 			struct mat44d md, mvp_d;
 			struct mesh_slide_level *l;
+			struct hdr_bent_level *bent;
 			struct hdr_program *p;
 			int nvertices;
 			float allowed;
@@ -1957,13 +2019,17 @@ static void render_shadow_map(const struct hdr_scene *s)
 			allowed = 0.5f * settings->lod_pixels *
 					(float) cascade_texel_size(&cascade_w2l[k]);
 			l = slide_for(d, allowed);
-			p = l ? &slide_depth_program : &depth_program;
+			bent = d->bend ? hdr_bent_mesh_pick(d->bend->mesh, allowed / d->scale) : NULL;
+			p = bent ? &bent_depth_program : l ? &slide_depth_program : &depth_program;
 			glUseProgram(p->id);
 			model_matrix_d(d, &model, &md);
 			mat44_product_ddd(&cascade_w2l[k], &md, &mvp_d);
 			mat44_convert_df(&mvp_d, &mvp);
 			glUniformMatrix4fv(hdr_uniform(p, "u_ShadowMVP"), 1, GL_FALSE, &mvp.m[0][0]);
-			if (l) {
+			if (bent) {
+				bind_bent(p, d->bend, bent);
+				nvertices = bent->nindices;
+			} else if (l) {
 				glUniform1f(hdr_uniform(p, "u_Slide"), slide_share);
 				bind_slide(p, l);
 				nvertices = l->nindices;
@@ -1974,7 +2040,7 @@ static void render_shadow_map(const struct hdr_scene *s)
 				nvertices = g->nvertices;
 			}
 			timed = ship_timed(d);
-			if (l)
+			if (l || bent)
 				glDrawElements(GL_TRIANGLES, nvertices, GL_UNSIGNED_INT, NULL);
 			else
 				glDrawArrays(GL_TRIANGLES, 0, nvertices);
@@ -3719,6 +3785,7 @@ static void draw_gate(const struct hdr_drawable *d)
 
 static void draw_one(const struct hdr_drawable *d)
 {
+	struct hdr_bent_level *bent = NULL;
 	struct hdr_program *p = &lit_program;
 	struct mat44 model, mv, mvp;
 	struct mat44d md;
@@ -3775,7 +3842,7 @@ static void draw_one(const struct hdr_drawable *d)
 		draw_game_effect(d, mesh_gl(d->m));
 		return;
 	}
-	g = slide_level ? NULL : mesh_gl(d->m);
+	g = slide_level || d->bend ? NULL : mesh_gl(d->m);
 	if (d->material && d->material->type == MATERIAL_EXHAUST_PLUME) {
 		model_matrix_d(d, &model, &md);
 		mat44_product(&view_matrix, &model, &mv);
@@ -3817,6 +3884,8 @@ static void draw_one(const struct hdr_drawable *d)
 		p = &wreck_program;
 	else if (sf.transmission[1] > 0.0f)
 		p = &glass_program;
+	else if (d->bend)
+		p = &bent_program;
 	else if (slide_level)
 		p = &slide_program;
 	else if (lod_fade != 0.0f)
@@ -4019,7 +4088,9 @@ static void draw_one(const struct hdr_drawable *d)
 	if (p == &wreck_program)
 		wreck_uniforms(p, d);
 	glBindVertexArray(shared_vao);
-	if (p == &slide_program)
+	if (p == &bent_program)
+		bind_bent(p, d->bend, bent = hdr_bent_mesh_pick(d->bend->mesh, lod_allowed(d) / d->scale));
+	else if (p == &slide_program)
 		bind_slide(p, slide_level);
 	else
 		bind_attributes(p, g);
@@ -4032,6 +4103,8 @@ static void draw_one(const struct hdr_drawable *d)
 			glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
 		glDrawElements(GL_TRIANGLES, slide_level->nindices, GL_UNSIGNED_INT, NULL);
 		glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+	} else if (p == &bent_program) {
+		glDrawElements(GL_TRIANGLES, bent->nindices, GL_UNSIGNED_INT, NULL);
 	} else {
 		glDrawArrays(GL_TRIANGLES, 0, g->nvertices);
 	}
@@ -4618,6 +4691,8 @@ void hdr_renderer_reload_shaders(void)
 	hdr_program_reload(&fade_program);
 	hdr_program_reload(&slide_program);
 	hdr_program_reload(&slide_depth_program);
+	hdr_program_reload(&bent_program);
+	hdr_program_reload(&bent_depth_program);
 	hdr_program_reload(&sky_program);
 	hdr_program_reload(&resolve_program);
 	hdr_program_reload(&prefilter_program);

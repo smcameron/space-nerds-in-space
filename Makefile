@@ -363,7 +363,7 @@ GLADCFLAGS=-Iextern/glad/include
 # The HDR renderer, which only desktop OpenGL can run
 HDR_OBJS=hdr_entities.o hdr_renderer.o hdr_gl.o hdr_blackbody.o hdr_ktx2.o hdr_planets.o hdr_models.o \
 		hdr_shots.o hdr_beam_ribbon.o hdr_weapon_look.o energy_beam.o \
-		hdr_shields.o hdr_hull_hits.o hdr_sparks.o hdr_shield_form.o hdr_shield_motion.o hdr_shield_shell.o mesh_slide.o mesh_slide_file.o
+		hdr_shields.o hdr_hull_hits.o hdr_sparks.o hdr_bent_mesh.o hdr_monster.o hdr_shield_form.o hdr_shield_motion.o hdr_shield_shell.o mesh_slide.o mesh_slide_file.o
 GRAPH_OBJS=glad-gl.o graph_dev_opengl.o ${COMMON_GRAPH_OBJS} opengl_cap.o ${HDR_OBJS}
 else
 GLADCFLAGS=-Iextern/glad-es/include -DUSE_GLES=1
@@ -481,7 +481,7 @@ TESTPROGS=bin/test-matrix bin/test-mathutils bin/test-space-partition \
 		bin/test_transport_contract bin/test_snis_ship_type \
 		bin/test_nonuniform_random_sampler bin/test_starbase_metadata \
 		bin/test_ssgl_addrs bin/test-scram bin/test_mesh_slide_file bin/test-energy-beam \
-		bin/test_shield_form bin/test_shield_shell
+		bin/test_shield_form bin/test_shield_shell bin/test_monster_bend
 FUZZPROGS=fuzz_obj_parser fuzz_snis_read_ship_types \
 		fuzz_solarsystem_asset_spec_read fuzz_read_thrust_attachments \
 		fuzz_process_manifest fuzz_read_joystick_config \
@@ -1258,6 +1258,9 @@ SHIELD_TEST_OBJS=${OD}/hdr_shield_form.o ${OD}/hdr_shield_motion.o ${OD}/hdr_shi
 	${OD}/mathutils.o ${OD}/mtwist.o
 bin/test_shield_form bin/test_shield_shell: bin/%:	hdr/%.c ${SHIELD_TEST_OBJS} Makefile ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ $< ${SHIELD_TEST_OBJS} -lm
+
+bin/test_monster_bend:	hdr/test_monster_bend.c ${OD}/hdr_monster.o ${OD}/mathutils.o ${OD}/quat.o ${OD}/matrix.o ${OD}/mtwist.o ${BIN}
+	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ $< ${OD}/hdr_monster.o ${OD}/mathutils.o ${OD}/quat.o ${OD}/matrix.o ${OD}/mtwist.o -lm
 
 bin/test_solarsystem_config:	test_solarsystem_config.c ${OD}/solarsystem_config.o ${OD}/string-utils.o ${OD}/stacktrace.o ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ $< ${OD}/solarsystem_config.o ${OD}/string-utils.o ${OD}/stacktrace.o

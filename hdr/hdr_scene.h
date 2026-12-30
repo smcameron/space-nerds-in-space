@@ -178,6 +178,9 @@ struct hdr_drawable {
 	 * place of m and lods unless lod_slide is off; NULL for none.  See mesh_slide.h. */
 	struct mesh_slide *slide;
 
+	/* A long thing that bends, which draws it in place of m; NULL for anything else. */
+	const struct hdr_bend *bend;
+
 	/* A shield's shell, which draws the drawable as one; NULL for anything
 	 * else. */
 	const struct hdr_shield *shield;

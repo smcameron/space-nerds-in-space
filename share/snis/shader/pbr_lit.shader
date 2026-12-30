@@ -36,7 +36,9 @@ uniform int u_HasHeightCube;
 uniform float u_HeightMin;
 uniform float u_HeightMax;
 
+#ifndef BENT
 in vec3 a_Position;
+#endif
 in vec3 a_Normal;
 in vec2 a_TexCoord;
 in vec4 a_Tangent;
@@ -48,6 +50,10 @@ in vec3 a_Position2;
 in vec3 a_Normal2;
 in vec2 a_TexCoord2;
 in vec4 a_Tangent2;
+#endif
+#ifdef BENT
+in vec3 a_Normal2, a_Normal3;
+in vec4 a_Tangent2, a_Tangent3;
 #endif
 #ifdef WRECK
 in float a_Edge;		/* distance to the torn edge, hull radii; see mesh_fracture.h */
@@ -68,22 +74,34 @@ void main()
 	vec3 normal = normalize(mix(a_Normal, a_Normal2, u_Slide) + 1e-6);
 	vec2 uv = mix(a_TexCoord, a_TexCoord2, u_Slide);
 	vec4 tangent = vec4(mix(a_Tangent.xyz, a_Tangent2.xyz, u_Slide), a_Tangent.w);
+#elif defined(BENT)
+	mat3 frame;
+	vec3 straight;
+	vec3 pos = bend(frame, straight);
+	vec3 normal = normalize(frame * (u_Shape.x * a_Normal + u_Shape.y * a_Normal2 + u_Shape.z * a_Normal3) + 1e-6);
+	vec2 uv = a_TexCoord;
+	vec4 tangent = vec4(frame * (u_Shape.x * a_Tangent.xyz + u_Shape.y * a_Tangent2.xyz +
+				u_Shape.z * a_Tangent3.xyz), a_Tangent.w);
 #else
 	vec3 pos = a_Position;
 	vec3 normal = a_Normal;
 	vec2 uv = a_TexCoord;
 	vec4 tangent = a_Tangent;
 #endif
+#ifndef BENT
 	if (u_HasHeightCube != 0) {
 		float h = textureLod(u_HeightCube, normalize(a_Position), 0.0).r;
 		float disp = mix(u_HeightMin, u_HeightMax, h);
 		pos += normalize(a_Position) * disp;
 	}
+#endif
 	v_WorldPos = (u_Model * vec4(pos, 1.0)).xyz;
 	v_Normal = normalize((u_Model * vec4(normal, 0.0)).xyz);
 	v_TexCoord = uv;
 #ifdef SLIDE
 	v_ObjectPos = pos;
+#elif defined(BENT)
+	v_ObjectPos = straight;
 #else
 	v_ObjectPos = a_Position;
 #endif

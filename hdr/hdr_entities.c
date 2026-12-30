@@ -292,6 +292,8 @@ int hdr_render_entities(struct entity_context *cx)
 			continue;
 		if (hdr_shots_take(e, cx->near_to_far_entity_depth[i], c))
 			continue;
+		if (hdr_model_is_limb(e))
+			continue;
 		drawable_from_entity(d, e, c);
 		if (hdr_shots_is_flash(e))
 			d->scale *= hdr_shots_flash(scene.ndrawables);

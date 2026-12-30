@@ -44,12 +44,14 @@
 #include "hdr_ktx2.h"
 #include "mesh_slide.h"
 #include "mesh_slide_file.h"
+#include "hdr_bent_mesh.h"
+#include "hdr_monster.h"
 #include "hdr_models.h"
 
 #define MAX_MODELS 256
 #define MAX_RACES 16
 
-enum model_state { UNWANTED, HIDDEN, ANY_ROCK, LOADING, READY, FAILED };
+enum model_state { UNWANTED, HIDDEN, ANY_ROCK, ANY_MONSTER, LOADING, READY, FAILED };
 
 static struct hdr_model {
 	char file[64];			/* the game's */
@@ -62,6 +64,8 @@ static struct hdr_model {
 	float jet_wide;
 	struct thrust_attachment_point *ports;
 	char rock;			/* the kind of rock it is, or 0 */
+	char monster;			/* the kind of rock its hide is like, for the space monster, or 0 */
+	struct hdr_bent_mesh *bent;	/* its mesh */
 	float brightness;		/* of a rock, against its maps */
 	enum model_state state;
 	int step;			/* of loading it */
@@ -221,6 +225,16 @@ void hdr_models_read_list(const char *asset_dir)
 			nmodels++;
 			continue;
 		}
+		if (strcmp(prefix, "monster") == 0) {
+			h->state = ANY_MONSTER;
+			nmodels++;
+			continue;
+		}
+		if (strncmp(file, "monster:", 8) == 0) {
+			h->monster = file[8];
+			nmodels++;
+			continue;
+		}
 		if (strncmp(file, "rock:", 5) == 0) {
 			h->rock = file[5];
 			h->brightness = n >= 3 ? (float) atof(jet) : 1.0f;
@@ -269,7 +283,8 @@ void hdr_model_attach(const struct mesh *m, const char *file)
 			memcpy(h->file, model[i].file, sizeof(h->file));
 			memcpy(h->prefix, model[i].prefix, sizeof(h->prefix));
 			memcpy(h->part, model[i].part, sizeof(h->part));
-			h->state = model[i].state == HIDDEN || model[i].state == ANY_ROCK ?
+			h->state = model[i].state == HIDDEN || model[i].state == ANY_ROCK ||
+					model[i].state == ANY_MONSTER ?
 					model[i].state : UNWANTED;
 			h->race = model[i].race;
 			h->only_for = model[i].only_for;
@@ -396,6 +411,7 @@ static struct errand {
 	const struct map *map;		/* or NULL, for the mesh */
 	char path[PATH_MAX + 32];
 	struct mesh_slide *slide;
+	struct hdr_bent_mesh *bent;
 	float radius;
 	struct hdr_ktx2_file file;
 } errand;
@@ -411,6 +427,8 @@ static void *run_errands(__attribute__((unused)) void *unused)
 		pthread_mutex_unlock(&errand_lock);
 		if (errand.map)
 			hdr_ktx2_read(&errand.file, errand.path);
+		else if (errand.for_model->monster)
+			errand.bent = hdr_bent_mesh_read(errand.path);
 		else
 			errand.slide = mesh_slide_read(errand.path, &errand.radius);
 		pthread_mutex_lock(&errand_lock);
@@ -427,7 +445,8 @@ static void ask(struct hdr_model *h)
 
 	if (h->step == 0) {
 		errand.map = NULL;
-		snprintf(errand.path, sizeof(errand.path), "%s%s.slide", h->prefix, h->part);
+		snprintf(errand.path, sizeof(errand.path), "%s%s.%s", h->prefix, h->part,
+				h->monster ? "bent" : "slide");
 	} else {
 		errand.map = &maps[h->step - 1];
 		snprintf(errand.path, sizeof(errand.path), "%s-%s.ktx2", h->prefix, errand.map->name);
@@ -456,8 +475,9 @@ static void receive(void)
 		memcpy((char *) &h->surface + errand.map->where, &id, sizeof(id));
 		return;
 	}
-	h->slide = errand.slide;
-	if (!h->slide) {
+	h->slide = h->monster ? NULL : errand.slide;
+	h->bent = h->monster ? errand.bent : NULL;
+	if (!h->slide && !h->bent) {
 		h->state = FAILED;
 		return;
 	}
@@ -551,6 +571,36 @@ static struct hdr_model *choose_rock(unsigned int variant, float *skew)
 	return of_kind[r % n];
 }
 
+/* The space monster whose hide is like the rock of this system. */
+static struct hdr_model *monster_here(void)
+{
+	struct hdr_model *any = NULL;
+	char rock = rock_here();
+	int i;
+
+	for (i = 0; i < nmodels; i++) {
+		if (model[i].monster && model[i].monster == rock)
+			return &model[i];
+		if (model[i].monster && !any)
+			any = &model[i];
+	}
+	return any;
+}
+
+int hdr_model_is_limb(const struct entity *e)
+{
+	const struct entity *body = e->parent;
+	const struct hdr_model *h;
+
+	while (body && body->parent)
+		body = body->parent;
+	h = body ? lookup(body->high_poly, 0) : NULL;
+	if (!h || h->state != ANY_MONSTER)
+		return 0;
+	h = monster_here();
+	return h && h->state == READY;
+}
+
 /* Radius over distance of what is a few pixels across: no need to load a model for that. */
 #define SPECK 0.002f
 
@@ -567,12 +617,21 @@ int hdr_model_dress(struct hdr_drawable *d, const struct entity *e)
 		if (!h)
 			return 1;
 	}
+	if (h->state == ANY_MONSTER) {
+		h = monster_here();
+		if (!h)
+			return 1;
+	}
 	size = e->high_poly->radius * d->scale / fmaxf(vec3_magnitude(&d->pos), 1.0f);
 	h->size = fmaxf(h->size, size);
 	if (h->state == UNWANTED && size > SPECK)
 		h->state = LOADING;
 	if (h->state != READY)
 		return h->state != HIDDEN;
+	if (h->monster) {
+		hdr_monster_dress(d, e, h->bent, &h->surface);
+		return 1;
+	}
 	if (h->rock) {
 		if (h->stand_in.radius > 0.0f)
 			d->scale *= e->high_poly->radius / h->stand_in.radius;

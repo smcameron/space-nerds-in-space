@@ -137,6 +137,7 @@
 #include "hdr/hdr_models.h"
 #include "hdr/hdr_shots.h"
 #include "hdr/hdr_shields.h"
+#include "hdr/hdr_monster.h"
 #include "hdr/hdr_sparks.h"
 #include "hdr/hdr_ktx2.h"
 #include "hdr/hdr_renderer.h"
@@ -2150,6 +2151,27 @@ static void init_spacemonster_data(struct snis_entity *o)
 		orientation = new_orientation;
 	}
 }
+
+#ifndef USE_GLES
+/* How far off the nearest ship is that a space monster might strike at. */
+static float nearest_ship_to(const struct snis_entity *o)
+{
+	double dx, dy, dz, d2, nearest = 1.0e18;
+	int i;
+
+	for (i = 0; i <= snis_object_pool_highest_object(pool); i++) {
+		if (!go[i].alive || (go[i].type != OBJTYPE_BRIDGE && go[i].type != OBJTYPE_NPCSHIP))
+			continue;
+		dx = go[i].x - o->x;
+		dy = go[i].y - o->y;
+		dz = go[i].z - o->z;
+		d2 = dx * dx + dy * dy + dz * dz;
+		if (d2 < nearest)
+			nearest = d2;
+	}
+	return (float) sqrt(nearest);
+}
+#endif
 
 static int update_spacemonster(uint32_t id, uint32_t timestamp, double x, double y, double z,
 				uint32_t seed, union quat *orientation, uint8_t emit_intensity,
@@ -4729,6 +4751,11 @@ static void move_objects(void)
 		case OBJTYPE_SPACEMONSTER:
 			move_object(timestamp, o, &interpolate_oriented_object);
 			spacemonster_move_tentacles(o);
+#ifndef USE_GLES
+			if (o->entity)
+				hdr_monster_mood(o->entity, o->tsd.spacemonster.mode == SPACEMONSTER_MODE_SLEEP,
+							nearest_ship_to(o));
+#endif
 			update_shading_planet(o);
 			break;
 		case OBJTYPE_BLOCK:

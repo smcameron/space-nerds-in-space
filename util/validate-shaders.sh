@@ -179,6 +179,8 @@ validate_hdr "$HDR_CSM LOD_FADE=1" $HDR_SURFACE pbr_lit.shader
 validate_hdr "$HDR_CSM GLASS=1" $HDR_SURFACE pbr_lit.shader
 validate_hdr "$HDR_CSM SLIDE=1" $HDR_SURFACE pbr_lit.shader
 validate_hdr "" pbr_slide_depth.shader
+validate_hdr "$HDR_CSM BENT=1 BENT_FRAMES=48" $HDR_SURFACE pbr_bend.glsl pbr_lit.shader
+validate_hdr "BENT=1 BENT_FRAMES=48" pbr_bend.glsl pbr_slide_depth.shader
 validate_hdr "" pbr_sky.shader
 validate_hdr "" pbr_resolve.shader
 validate_hdr "" pbr_ring_shadow.glsl pbr_atmosphere.shader
