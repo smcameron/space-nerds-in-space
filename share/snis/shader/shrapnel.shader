@@ -66,10 +66,10 @@ void main()
 	/* Radiance climbs steeply with heat; squared rather than the true fourth power so the
 	 * dull red end is still visible before it goes out. */
 	float t = u_Temperature / 2000.0;
-	vec3 glow = blackbody(u_Temperature) * u_Brightness * t * t *
-			smoothstep(800.0, 1500.0, u_Temperature);
+	vec3 glow = fire_glow(blackbody(u_Temperature) * u_Brightness * t * t *
+			smoothstep(800.0, 1500.0, u_Temperature), u_Temperature, 1.0);
 
-	f_FragColor = vec4(clamp(filmic_tonemap(vec4(metal + glow, 1.0)).rgb, 0.0, 1.0), 1.0);
+	f_FragColor = vec4(filmic_display(metal + glow), 1.0);
 }
 
 #endif

@@ -123,9 +123,11 @@ vec4 smoke(vec2 c, float seed)
 	/* Half wrapped: smoke scatters light round into its shadowed side. */
 	lambert = max(dot(n, light_dir) * 0.6 + 0.4, 0.0);
 	lit = u_Albedo * vec3(0.9, 0.86, 0.8) * (u_StarTint * lambert + u_Ambient);
-	emit = blackbody(v_Look.z) * v_Look.y;
+	/* Smoke glows with the heat it came off only while it is fresh: how much is its emission,
+	 * which fades out as it cools, at the temperature it came off at. */
+	emit = fire_glow(blackbody(v_Look.z) * v_Look.y, v_Look.z, min(v_Look.y, 1.0));
 
-	return vec4(clamp(filmic_tonemap(vec4(lit + emit, 1.0)).rgb, 0.0, 1.0) * alpha, alpha);
+	return vec4(filmic_display(lit + emit) * alpha, alpha);
 }
 
 /* A tongue of flame, stretched along its quad from its base at the far negative end to its tip at
@@ -137,7 +139,7 @@ vec4 smoke(vec2 c, float seed)
 vec4 flame(vec2 c, float seed)
 {
 	float reach = max(v_Reach, 1.0);
-	float s, width, across, n, density, core;
+	float s, width, across, n, density, core, kelvin;
 	vec3 emit;
 
 	/* 0 at the base, 1 at the tip. */
@@ -154,8 +156,9 @@ vec4 flame(vec2 c, float seed)
 	if (density <= 0.002)
 		return vec4(0.0);
 	core = density * density;
-	emit = blackbody(v_Look.z * (0.7 + 0.4 * core) * (1.0 - 0.25 * s)) * v_Look.y * density;
-	return vec4(clamp(filmic_tonemap(vec4(emit, 1.0)).rgb, 0.0, 1.0),
+	kelvin = v_Look.z * (0.7 + 0.4 * core) * (1.0 - 0.25 * s);
+	emit = fire_glow(blackbody(kelvin) * v_Look.y * density, kelvin, density);
+	return vec4(filmic_display(emit),
 			clamp(v_Look.x * density, 0.0, 1.0));
 }
 
@@ -174,9 +177,11 @@ vec4 spark(vec2 c)
 
 	if (glow <= 0.002)
 		return vec4(0.0);
-	emit = (blackbody(v_Look.z) * glow * 0.5 + blackbody(v_Look.z * 1.4) * core) *
-			v_Look.y / sqrt(reach);
-	return vec4(clamp(filmic_tonemap(vec4(emit, 1.0)).rgb, 0.0, 1.0), 0.0);
+	emit = fire_glow(blackbody(v_Look.z) * glow * 0.5 * v_Look.y / sqrt(reach), v_Look.z,
+			glow * 0.5 / sqrt(reach)) +
+		fire_glow(blackbody(v_Look.z * 1.4) * core * v_Look.y / sqrt(reach), v_Look.z * 1.4,
+			core / sqrt(reach));
+	return vec4(filmic_display(emit), 0.0);
 }
 
 void main()

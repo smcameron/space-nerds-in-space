@@ -292,7 +292,7 @@ void main()
 				(0.35 + 0.65 * lumps) * (1.0 - 0.6 * soot);
 		glow = u_Brightness * pow(max(kelvin / u_PeakTemp, 0.0), u_Radiance) *
 				smoothstep(900.0, 1700.0, kelvin);
-		emit = blackbody(kelvin) * glow;
+		emit = fire_glow(blackbody(kelvin) * glow, kelvin, 1.0);
 
 		/* Starlight on the smoke.  One sample toward the star, of the big lumps only,
 		 * stands in for the light march: the lumps are what cast shadows big enough to
@@ -316,8 +316,7 @@ void main()
 		if (alpha <= 0.001)
 			discard;
 		straight = color / alpha;
-		gl_FragColor = vec4(clamp(filmic_tonemap(vec4(straight, 1.0)).rgb, 0.0, 1.0) * alpha,
-					alpha);
+		gl_FragColor = vec4(filmic_display(straight) * alpha, alpha);
 	}
 }
 

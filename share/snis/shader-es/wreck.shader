@@ -151,8 +151,8 @@ void main()
 	 * temperature, as the shrapnel does, so the dull red end still shows before it goes out. */
 	glow_edge = 1.0 - smoothstep(0.0, max(u_EdgeWidth * (0.5 + ragged), 0.0001), v_Edge);
 	t = u_EdgeTemp / 2000.0;
-	color += blackbody(u_EdgeTemp) * u_EdgeBrightness * t * t * glow_edge *
-			smoothstep(800.0, 1500.0, u_EdgeTemp);
+	color += fire_glow(blackbody(u_EdgeTemp) * u_EdgeBrightness * t * t * glow_edge *
+			smoothstep(800.0, 1500.0, u_EdgeTemp), u_EdgeTemp, glow_edge);
 
 	/* The front itself runs hot, a thin band just ahead of the gap, whatever the edges have
 	 * cooled to: that is what makes the piece burn away rather than simply get holes.  It
@@ -171,14 +171,15 @@ void main()
 				(0.6 + 0.4 * value_noise(q * 7.0 - vec3(u_Time * 0.9)));
 		burning = 1.0 - smoothstep(0.0, max(u_EdgeWidth * 1.5, 0.0001), front);
 		hot = mix(1100.0, 1800.0, u_BurnGlow) + 250.0 * (flicker - 1.0);
-		color += blackbody(hot) * u_EdgeBrightness * (0.3 + 0.5 * u_BurnGlow) * flicker *
-				burning;
+		color += fire_glow(blackbody(hot) * u_EdgeBrightness * (0.3 + 0.5 * u_BurnGlow) *
+				flicker * burning, hot, burning);
 		preheat = 1.0 - smoothstep(0.0, max(u_Preheat, 0.0001), front);
-		color += blackbody(1050.0) * u_EdgeBrightness * 0.25 * u_BurnGlow * preheat *
-				preheat * (1.0 - burning);
+		color += fire_glow(blackbody(1050.0) * u_EdgeBrightness * 0.25 * u_BurnGlow *
+				preheat * preheat * (1.0 - burning), 1050.0,
+				preheat * preheat * (1.0 - burning));
 	}
 
-	gl_FragColor = vec4(clamp(filmic_tonemap(vec4(color, 1.0)).rgb, 0.0, 1.0), 1.0);
+	gl_FragColor = vec4(filmic_display(color), 1.0);
 }
 
 #endif

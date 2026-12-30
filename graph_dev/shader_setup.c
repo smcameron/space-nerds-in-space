@@ -358,14 +358,24 @@ void setup_exhaust_plume_shader(struct graph_dev_gl_exhaust_plume_shader *shader
 	shader->tonemapping_gain_id = glGetUniformLocation(shader->program_id, "u_TonemappingGain");
 }
 
+/* The rest of filmic.glsl, for the shaders that draw something glowing.  Not part of
+ * FILMIC_TONEMAPPING: the other shaders do not call these. */
+#define FILMIC_GLOW \
+	"vec3 filmic_display(vec3 color) {\n" \
+	"	return clamp(filmic_tonemap(vec4(color, 1.0)).rgb, 0.0, 1.0);\n" \
+	"}\n" \
+	"vec3 fire_glow(vec3 glow, float kelvin, float coverage) {\n" \
+	"	return glow;\n" \
+	"}\n\n"
+
 /* One of a ship's death's .shader files -- both stages in one, picked by INCLUDE_VS and
  * INCLUDE_FS -- with the filmic tonemapper in front of it. */
 static GLuint load_ship_death_shader(const char *filename)
 {
 	const char *vert_header = UNIVERSAL_SHADER_HEADER "#define INCLUDE_VS 1\n"
-					FILMIC_TONEMAPPING;
+					FILMIC_TONEMAPPING FILMIC_GLOW;
 	const char *frag_header = UNIVERSAL_SHADER_HEADER "#define INCLUDE_FS 1\n"
-					FILMIC_TONEMAPPING;
+					FILMIC_TONEMAPPING FILMIC_GLOW;
 	const char *filenames[] = { filename };
 
 	return load_concat_shaders(shader_directory, vert_header, 1, filenames,
