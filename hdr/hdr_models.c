@@ -45,7 +45,7 @@
 
 #define MAX_MODELS 256
 
-enum model_state { UNWANTED, LOADING, READY, FAILED };
+enum model_state { UNWANTED, HIDDEN, LOADING, READY, FAILED };
 
 static struct hdr_model {
 	char file[64];			/* the game's */
@@ -106,6 +106,11 @@ void hdr_models_read_list(const char *asset_dir)
 		memset(h, 0, sizeof(*h));
 		snprintf(h->file, sizeof(h->file), "%s", file);
 		snprintf(h->prefix, sizeof(h->prefix), "%s/%s", asset_dir, prefix);
+		if (strcmp(prefix, "none") == 0) {
+			h->state = HIDDEN;
+			nmodels++;
+			continue;
+		}
 		snprintf(path, sizeof(path), "%s-ports.h", h->prefix);
 		h->ports = read_thrust_attachments(path, 1.0f);
 		nmodels++;
@@ -132,6 +137,7 @@ void hdr_model_attach(const struct mesh *m, const char *file)
 			memset(h, 0, sizeof(*h));
 			memcpy(h->file, model[i].file, sizeof(h->file));
 			memcpy(h->prefix, model[i].prefix, sizeof(h->prefix));
+			h->state = model[i].state;
 			h->ports = model[i].ports;
 			h->game_mesh = m;
 			return;
@@ -322,19 +328,20 @@ void hdr_models_load_some(void)
 	pthread_mutex_unlock(&errand_lock);
 }
 
-void hdr_model_dress(struct hdr_drawable *d)
+int hdr_model_dress(struct hdr_drawable *d)
 {
 	struct hdr_model *h = lookup(d->m);
 
 	if (!h)
-		return;
+		return 1;
 	if (h->state == UNWANTED)
 		h->state = LOADING;
 	if (h->state != READY)
-		return;
+		return h->state != HIDDEN;
 	d->m = &h->stand_in;
 	d->slide = h->slide;
 	d->pbr = &h->surface;
+	return 1;
 }
 
 int hdr_model_glass(struct hdr_drawable *glass, const struct hdr_drawable *d)

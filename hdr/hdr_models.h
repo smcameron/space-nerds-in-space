@@ -44,6 +44,9 @@ struct thrust_attachment_point;
  * destroyer-glass.obj, if there is one, is its windows' panes, and -glass.txt what they are like:
  * what each lets through of red, green and blue, and the albedo of the film on them.
  *
+ * "none" in place of the files' name is a model that is not to be drawn at all: a part that the
+ * detailed ones have of their own.
+ *
  * One is loaded once it is first to be drawn, by a thread that reads its files, and until then the
  * game's own is drawn. */
 
@@ -59,7 +62,7 @@ struct thrust_attachment_point *hdr_model_ports(const struct mesh *m);
 /* Of the thread that draws: load a little of what is wanted, once a frame; and put a drawable's
  * detailed model in the place of its mesh, if it has one and it is ready. */
 void hdr_models_load_some(void);
-void hdr_model_dress(struct hdr_drawable *d);
+int hdr_model_dress(struct hdr_drawable *d);	/* 0 if it is not to be drawn */
 
 /* Make GLASS the panes of D, once that is dressed.  Returns whether it has any. */
 int hdr_model_glass(struct hdr_drawable *glass, const struct hdr_drawable *d);

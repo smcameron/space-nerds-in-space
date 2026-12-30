@@ -245,11 +245,18 @@ static uint64_t hash_of(const unsigned char *data, size_t size)
 	return h;
 }
 
-/* Every level into the 2-D texture bound.  Returns how many, or 0. */
+static uint32_t largest = MAX_WIDTH;
+
+void hdr_ktx2_set_largest(int width)
+{
+	largest = width < 4 ? 4 : (uint32_t) width;
+}
+
+/* Every level no larger than that into the 2-D texture bound.  Returns how many, or 0. */
 static int upload_2d(const unsigned char *data, size_t size, int srgb)
 {
 	uint32_t vk = get32(data + 12), w = get32(data + 20), h = get32(data + 24);
-	uint32_t levels = get32(data + 40), block = vk == VK_FORMAT_BC4_UNORM_BLOCK ? 8 : 16, i;
+	uint32_t skip = 0, levels = get32(data + 40), block = vk == VK_FORMAT_BC4_UNORM_BLOCK ? 8 : 16, i;
 	GLenum format;
 
 	if (vk == VK_FORMAT_BC4_UNORM_BLOCK)
@@ -265,19 +272,21 @@ static int upload_2d(const unsigned char *data, size_t size, int srgb)
 			get32(data + 36) != 1 || get32(data + 44) != 0 || levels == 0 ||
 			levels > MAX_LEVELS || HEADER_SIZE + 24ul * levels > size)
 		return 0;
+	while (skip < levels - 1 && (w >> skip > largest || h >> skip > largest))
+		skip++;
 	while (glGetError() != GL_NO_ERROR)
 		;
-	for (i = 0; i < levels; i++) {
+	for (i = skip; i < levels; i++) {
 		uint64_t offset = get64(data + HEADER_SIZE + 24 * i);
 		uint32_t lw = w >> i ? w >> i : 1, lh = h >> i ? h >> i : 1;
 		uint64_t need = (uint64_t) ((lw + 3) / 4) * ((lh + 3) / 4) * block;
 
 		if (offset > size || need > size - offset)
 			return 0;
-		glCompressedTexImage2D(GL_TEXTURE_2D, (GLint) i, format, (GLsizei) lw, (GLsizei) lh, 0,
+		glCompressedTexImage2D(GL_TEXTURE_2D, (GLint) (i - skip), format, (GLsizei) lw, (GLsizei) lh, 0,
 					(GLsizei) need, data + offset);
 	}
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint) levels - 1);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, (GLint) (levels - skip) - 1);
 	if (format == GL_COMPRESSED_RED_RGTC1) {	/* grey */
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_G, GL_RED);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);

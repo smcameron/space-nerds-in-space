@@ -271,7 +271,8 @@ int hdr_render_entities(struct entity_context *cx)
 			}
 			continue;	/* the sky has the star's disc in it */
 		}
-		hdr_model_dress(d);
+		if (!hdr_model_dress(d))
+			continue;
 		if (d->slide || textures_ready(d->material))
 			scene.ndrawables++;
 		if (hdr_model_glass(&scene.drawable[scene.ndrawables], d))

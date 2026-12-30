@@ -46,6 +46,9 @@ struct hdr_ktx2_file {
 	size_t size;
 	uint64_t hash;
 };
+/* From now on leave out the mipmaps of 2-D files that are wider than this, for a graphics card with
+ * less memory. */
+void hdr_ktx2_set_largest(int width);
 void hdr_ktx2_read(struct hdr_ktx2_file *file, const char *path);
 unsigned int hdr_ktx2_upload(struct hdr_ktx2_file *file, int srgb, const char *path);
 

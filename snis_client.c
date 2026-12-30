@@ -135,6 +135,7 @@
 #include "hdr/hdr_entities.h"
 #include "hdr/hdr_planets.h"
 #include "hdr/hdr_models.h"
+#include "hdr/hdr_ktx2.h"
 #include "hdr/hdr_renderer.h"
 #endif
 #include "black_hole_lens.h"
@@ -1553,20 +1554,26 @@ static void read_thrust_attachment_points(char *dir, char *model_path, int shipt
 	return;
 }
 
+/* Where the engines of what is drawn for M are, which are at AP on M itself: the HDR renderer may draw
+ * another model, with its engines elsewhere. */
+static struct thrust_attachment_point *thrust_ports_as_drawn(__attribute__((unused)) const struct mesh *m,
+			struct thrust_attachment_point *ap)
+{
+#ifndef USE_GLES
+	struct thrust_attachment_point *other = use_hdr ? hdr_model_ports(m) : NULL;
+
+	if (other)
+		return other;
+#endif
+	return ap;
+}
+
 static struct thrust_attachment_point *ship_thrust_attachment_point(int shiptype)
 {
 	/* since range of shiptype is determined runtime by reading a file... */
 	if (shiptype < 0 || shiptype >= nshiptypes)
 		return NULL;
-#ifndef USE_GLES
-	if (use_hdr) {	/* which may draw another model, with its engines elsewhere */
-		struct thrust_attachment_point *ap = hdr_model_ports(ship_mesh_map[shiptype]);
-
-		if (ap)
-			return ap;
-	}
-#endif
-	return ship_thrust_attachment_points[shiptype];
+	return thrust_ports_as_drawn(ship_mesh_map[shiptype], ship_thrust_attachment_points[shiptype]);
 }
 
 static void add_ship_thrust_entities(struct entity *thrust_entity[], int *nthrust_entities,
@@ -1773,7 +1780,8 @@ static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, d
 			set_render_style(e, missile_render_style);
 			update_entity_material(e, &missile_material);
 			add_thrust_entities(thrust_entity, &nthrust_ports, ecx, e,
-						missile_thrust_attachment_point, 36, 0);
+						thrust_ports_as_drawn(missile_mesh, missile_thrust_attachment_point),
+						36, 0);
 		}
 		i = add_generic_object(id, timestamp, x, y, z, 0.0, 0.0, 0.0, orientation, OBJTYPE_MISSILE, 1, e);
 		if (i < 0)
@@ -1803,7 +1811,8 @@ static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, d
 		float thrust_size = clampf(throttle / 36.0, 0.1, 5.0);
 
 		update_generic_object(i, timestamp, x, y, z, 0.0, 0.0, 0.0, orientation, 1);
-		struct thrust_attachment_point *ap = missile_thrust_attachment_point;
+		struct thrust_attachment_point *ap =
+			thrust_ports_as_drawn(missile_mesh, missile_thrust_attachment_point);
 
 		for (j = 0; j < 2; j++) {
 			struct entity *t = go[i].tsd.missile.thrust_entity[j];
@@ -28728,6 +28737,7 @@ static void usage(void)
 			"                   --serverport serverport --starship starshipname --pw password\n");
 	fprintf(stderr, "       snis_client --acknowledgments\n");
 	fprintf(stderr, "       --hdr draws the main view with the HDR renderer.\n");
+	fprintf(stderr, "       --hdr-texture-size PIXELS limits its models' textures, to save memory (2048).\n");
 	fprintf(stderr, "       Example: ./snis_client --lobbyhost localhost --starship Enterprise --pw tribbles\n");
 	fprintf(stderr, "Note: serverhost and serverport are mutually exclusive with lobbyhost\n");
 	fprintf(stderr, "      if --nolobby is used, then you must use the --starship, --pw,\n");
@@ -30056,6 +30066,7 @@ static void acknowledgments(void)
 #define OPT_WLED 1003
 #define OPT_WLED_HOST 1004
 #define OPT_HDR 1005
+#define OPT_HDR_TEXTURE_SIZE 1006
 static struct option long_options[] = {
 	{ "allroles", no_argument, NULL, 'A' },
 	{ "acknowledgments", no_argument, NULL, OPT_ACKNOWLEDGMENTS },
@@ -30089,6 +30100,7 @@ static struct option long_options[] = {
 	{ "no-splash-screen", no_argument, NULL, 'x' },
 	{ "no-launcher", no_argument, NULL, NO_LAUNCHER },
 	{ "hdr", no_argument, NULL, OPT_HDR },
+	{ "hdr-texture-size", required_argument, NULL, OPT_HDR_TEXTURE_SIZE },
 	{ "NAT-ghetto-mode", no_argument, NULL, 'g' },
 	{ "auto-download-assets", no_argument, NULL, AUTO_DOWNLOAD_ASSETS },
 	{ 0, 0, 0, 0 },
@@ -30131,6 +30143,11 @@ static void process_options(int argc, char *argv[])
 			printf("%s\n", BUILD_INFO_STRING3);
 			printf("%s\n", BUILD_INFO_STRING5);
 			exit(0);
+			break;
+		case OPT_HDR_TEXTURE_SIZE: /* the widest of the detailed ships' textures; 2048 needs much less memory */
+#ifndef USE_GLES
+			hdr_ktx2_set_largest(atoi(optarg));
+#endif
 			break;
 		case OPT_HDR:
 			use_hdr = 1;
