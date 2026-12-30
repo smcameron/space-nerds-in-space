@@ -273,7 +273,7 @@ int hdr_render_entities(struct entity_context *cx)
 			continue;	/* the sky has the star's disc in it */
 		}
 		hdr_jet_dress(d, cx, e);
-		if (!hdr_model_dress(d))
+		if (!hdr_model_dress(d, e))
 			continue;
 		if (d->slide || textures_ready(d->material))
 			scene.ndrawables++;

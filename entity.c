@@ -102,6 +102,7 @@ struct entity *add_entity(struct entity_context *cx,
 	cx->entity_list[n].sy = -1;
 	cx->entity_list[n].onscreen = 0;
 	cx->entity_list[n].no_cast_shadow = 0;
+	cx->entity_list[n].variant = 0;
 	cx->entity_list[n].being_removed = 0;
 	cx->entity_list[n].in_shade = 0.0f;
 	cx->entity_list[n].alpha = 1.0;
@@ -344,6 +345,11 @@ void update_entity_scale(struct entity *e, float scale)
 void update_entity_shadow_casting(struct entity *e, int casts_shadow)
 {
 	e->no_cast_shadow = !casts_shadow;
+}
+
+void update_entity_variant(struct entity *e, unsigned int variant)
+{
+	e->variant = variant;
 }
 
 void entity_get_non_uniform_scale(struct entity *e, float *x_scale, float *y_scale, float *z_scale)

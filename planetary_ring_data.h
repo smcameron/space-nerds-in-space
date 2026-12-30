@@ -43,6 +43,7 @@ struct planetary_ring_rock {
 	float scale;
 	int model;
 	int material_index;
+	uint32_t id;			/* its own, as near as can be */
 };
 
 /* Function to consistently init planetary ring data */

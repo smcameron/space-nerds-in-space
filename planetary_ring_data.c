@@ -295,6 +295,7 @@ static int ring_cell_rock_with_basis(const union vec3 *planet_pos,
 	h_model = ring_cell_hash(planet_seed, ix, iy, sub_index, 5);
 	out->model = (int) (h_model % (sizeof(ring_asteroid_radius) / sizeof(ring_asteroid_radius[0])));
 	out->material_index = (int) (ring_cell_hash(planet_seed, ix, iy, sub_index, 6) & 1U);
+	out->id = h_model;
 
 	h_size = ring_cell_hash(planet_seed, ix, iy, sub_index, 7);
 	size_u = ring_hash_float(h_size);

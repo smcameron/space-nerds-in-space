@@ -2336,6 +2336,7 @@ static int update_asteroid(uint32_t id, uint32_t timestamp, double x, double y, 
 				entity_set_low_poly_mesh(e, asteroid_lp_mesh[m]);
 			update_entity_scale(e, s ? s * 10 : 3.0);
 			update_entity_material(e, &asteroid_material[id % NASTEROID_TEXTURES]);
+			update_entity_variant(e, id);
 		}
 		i = add_generic_object(id, timestamp, x, y, z, 0, 0, 0,
 				&orientation, OBJTYPE_ASTEROID, 1, e);
@@ -3914,6 +3915,7 @@ static void emit_planetary_ring_cell(struct entity_context *cx,
 		planetary_ring_rock_spin_orientation(&rock, time_sec, &orient);
 		update_entity_scale(e, rock.scale * planetary_ring_asteroid_scale * fade);
 		update_entity_material(e, &asteroid_material[mat_idx]);
+		update_entity_variant(e, rock.id);
 		if (asteroid_lp_mesh[model])
 			entity_set_low_poly_mesh(e, asteroid_lp_mesh[model]);
 		update_entity_orientation(e, &orient);
@@ -28281,6 +28283,9 @@ static int load_per_solarsystem_textures(void)
 	reload_per_solarsystem_textures(old_solarsystem_name,
 					old_solarsystem_assets, solarsystem_assets);
 	fprintf(stderr, "load_per_solarsystem_textures, loading\n");
+#ifndef USE_GLES
+	hdr_models_set_system(solarsystem_name);
+#endif
 	if (!lua_skybox_prefix)
 		snprintf(path, sizeof(path), "solarsystems/%s/%s",
 			solarsystem_name, solarsystem_assets->skybox_prefix);

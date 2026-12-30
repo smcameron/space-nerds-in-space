@@ -47,7 +47,7 @@
 
 #define MAX_MODELS 256
 
-enum model_state { UNWANTED, HIDDEN, LOADING, READY, FAILED };
+enum model_state { UNWANTED, HIDDEN, ANY_ROCK, LOADING, READY, FAILED };
 
 static struct hdr_model {
 	char file[64];			/* the game's */
@@ -57,8 +57,11 @@ static struct hdr_model {
 	int jet;			/* enum hdr_jet_kind */
 	float jet_wide;
 	struct thrust_attachment_point *ports;
+	char rock;			/* the kind of rock it is, or 0 */
+	float brightness;		/* of a rock, against its maps */
 	enum model_state state;
 	int step;			/* of loading it */
+	float size;			/* the largest it is seen this frame: radius over distance */
 	struct mesh_slide *slide;
 	struct mesh stand_in;		/* what the renderer needs of a mesh beside its slide */
 	struct hdr_material surface;
@@ -66,6 +69,7 @@ static struct hdr_model {
 	struct hdr_material pane;
 } model[MAX_MODELS];
 static int nmodels;
+static unsigned int system_hash;	/* of the solar system's name */
 
 /* The maps, where each goes in the material, and whether its colour is encoded for a display. */
 static const struct map {
@@ -155,6 +159,17 @@ void hdr_models_read_list(const char *asset_dir)
 		snprintf(h->prefix, sizeof(h->prefix), "%s/%s", asset_dir, prefix);
 		if (strcmp(prefix, "none") == 0) {
 			h->state = HIDDEN;
+			nmodels++;
+			continue;
+		}
+		if (strcmp(prefix, "rocks") == 0) {
+			h->state = ANY_ROCK;
+			nmodels++;
+			continue;
+		}
+		if (strncmp(file, "rock:", 5) == 0) {
+			h->rock = file[5];
+			h->brightness = n == 3 ? (float) atof(jet) : 1.0f;
 			nmodels++;
 			continue;
 		}
@@ -282,6 +297,10 @@ static void finish(struct hdr_model *h)
 	if (s->ext_map)
 		s->clearcoat = s->clearcoat_roughness = s->iridescence = s->film_thickness = 1.0f;
 	read_detail(h);
+	if (h->rock) {
+		s->regolith = 1;
+		s->detail_rough = 0;
+	}
 	read_glass(h);
 	if (!s->detail_albedo[0] || !s->detail_albedo[1] || !s->detail_normal[0] ||
 			!s->detail_normal[1] || s->detail_scale <= 0.0f)
@@ -368,32 +387,116 @@ static void receive(void)
 
 void hdr_models_load_some(void)
 {
+	struct hdr_model *next = NULL;
 	int i;
 
 	pthread_mutex_lock(&errand_lock);
 	if (errand.state == DONE)
 		receive();
-	for (i = 0; i < nmodels && errand.state == IDLE; i++) {
-		if (model[i].state != LOADING)
-			continue;
-		if (model[i].step <= NMAPS)
-			ask(&model[i]);
+	for (i = 0; i < nmodels; i++)
+		if (model[i].state == LOADING && (!next || model[i].size > next->size))
+			next = &model[i];
+	if (next && errand.state == IDLE) {
+		if (next->step <= NMAPS)
+			ask(next);
 		else
-			finish(&model[i]);
+			finish(next);
 	}
 	pthread_mutex_unlock(&errand_lock);
+	for (i = 0; i < nmodels; i++)
+		model[i].size = 0.0f;
 }
 
-int hdr_model_dress(struct hdr_drawable *d)
+/* Another number from N, and from that another, each as good as chance. */
+static unsigned int scramble(unsigned int n)
 {
-	struct hdr_model *h = lookup(d->m);
+	n = (n ^ (n >> 16)) * 0x7feb352du;
+	n = (n ^ (n >> 15)) * 0x846ca68bu;
+	return n ^ (n >> 16);
+}
+
+/* The most a rock's colour is turned by: degrees of hue, and fractions of its saturation and
+ * brightness, either way. */
+static const float rock_skew[3] = { 4.0f, 0.15f, 0.14f };
+
+/* The kind of rock that this solar system has, or 0 if none are listed. */
+static char rock_here(void)
+{
+	char kind[8] = "";
+	int i, n = 0;
+
+	for (i = 0; i < nmodels; i++)
+		if (model[i].rock && !strchr(kind, model[i].rock) && n < (int) sizeof(kind) - 1)
+			kind[n++] = model[i].rock;
+	return n ? kind[system_hash % n] : 0;
+}
+
+void hdr_models_set_system(const char *name)
+{
+	char rock;
+	int i;
+
+	system_hash = 2166136261u;	/* FNV-1a */
+	while (*name)
+		system_hash = (system_hash ^ (unsigned char) *name++) * 16777619u;
+	system_hash ^= system_hash >> 15;
+
+	/* Before any is seen, as there will be some. */
+	rock = rock_here();
+	for (i = 0; i < nmodels; i++)
+		if (rock && model[i].rock == rock && model[i].state == UNWANTED)
+			model[i].state = LOADING;
+}
+
+/* Which rock one of this variant is to be, and its colour. */
+static struct hdr_model *choose_rock(unsigned int variant, float *skew)
+{
+	struct hdr_model *of_kind[MAX_MODELS];
+	unsigned int r = scramble(variant + 0x9e3779b9u);
+	char rock = rock_here();
+	int i, n = 0;
+
+	for (i = 0; i < nmodels; i++)
+		if (rock && model[i].rock == rock)
+			of_kind[n++] = &model[i];
+	if (n == 0)
+		return NULL;
+	for (i = 0; i < 3; i++) {
+		unsigned int s = scramble(r + i + 1);
+
+		skew[i] = rock_skew[i] * (2.0f * (float) (s & 0xffff) / 65535.0f - 1.0f);
+	}
+	return of_kind[r % n];
+}
+
+/* Radius over distance of what is a few pixels across: no need to load a model for that. */
+#define SPECK 0.002f
+
+int hdr_model_dress(struct hdr_drawable *d, const struct entity *e)
+{
+	/* Not e->m, as when it is small that may be a simpler mesh that the game made of it. */
+	struct hdr_model *h = lookup(e->high_poly);
+	float skew[3] = { 0.0f, 0.0f, 0.0f }, size;
 
 	if (!h)
 		return 1;
-	if (h->state == UNWANTED)
+	if (h->state == ANY_ROCK) {
+		h = choose_rock(e->variant, skew);
+		if (!h)
+			return 1;
+	}
+	size = e->high_poly->radius * d->scale / fmaxf(vec3_magnitude(&d->pos), 1.0f);
+	h->size = fmaxf(h->size, size);
+	if (h->state == UNWANTED && size > SPECK)
 		h->state = LOADING;
 	if (h->state != READY)
 		return h->state != HIDDEN;
+	if (h->rock) {
+		if (h->stand_in.radius > 0.0f)
+			d->scale *= e->high_poly->radius / h->stand_in.radius;
+		memcpy(d->skew, skew, sizeof(d->skew));
+		d->skew[2] = (1.0f + d->skew[2]) * h->brightness - 1.0f;
+	}
 	d->m = &h->stand_in;
 	d->slide = h->slide;
 	d->pbr = &h->surface;
@@ -496,7 +599,7 @@ void hdr_jet_dress(struct hdr_drawable *d, const struct entity_context *cx, cons
 			d->material->billboard_type == MATERIAL_BILLBOARD_TYPE_SPHERICAL;
 	if (!flare && (d->material->type != MATERIAL_EXHAUST_PLUME || njets >= room_for_jets))
 		return;
-	h = lookup(e->parent->m);
+	h = lookup(e->parent->high_poly);
 	ship = (int) (e->parent - cx->entity_list);
 	if (!h || h->jet == HDR_JET_GAME || ship < 0 || ship >= room_for_jets || e->scale.v.y <= 0.0f)
 		return;

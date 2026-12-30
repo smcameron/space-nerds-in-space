@@ -52,8 +52,17 @@ struct thrust_attachment_point;
  * "none" in place of the files' name is a model that is not to be drawn at all: a part that the
  * detailed ones have of their own.
  *
- * One is loaded once it is first to be drawn, by a thread that reads its files, and until then the
- * game's own is drawn. */
+ * "rocks" in place of it is an asteroid, for which one of the lines
+ *
+ *	rock:C pbr/asteroid-potato-C/asteroid-potato-C 1.7
+ *
+ * is drawn, at the size of the game's own, so that the server need know nothing of it.  The letter
+ * is a kind of rock, and a solar system has one kind.  The number is how much brighter than its maps
+ * it is to be.  Which of them a rock is, and how far its colour is turned from their colour, goes by
+ * its entity's variant.
+ *
+ * One is loaded once it is first to be drawn at more than a few pixels, by a thread that reads its
+ * files, what looks largest first; until then the game's own is drawn. */
 
 /* Read the list; no file is no list.  Call it before the models are read. */
 void hdr_models_read_list(const char *asset_dir);
@@ -64,10 +73,14 @@ void hdr_model_attach(const struct mesh *m, const char *file);
 /* Where the engines of what is drawn for M are, or NULL if that is M. */
 struct thrust_attachment_point *hdr_model_ports(const struct mesh *m);
 
+/* The solar system is now the one of this name. */
+void hdr_models_set_system(const char *name);
+
 /* Of the thread that draws: load a little of what is wanted, once a frame; and put a drawable's
- * detailed model in the place of its mesh, if it has one and it is ready. */
+ * detailed model in the place of its mesh, if it has one and it is ready.  Returns 0 if D, made from
+ * E, is not to be drawn. */
 void hdr_models_load_some(void);
-int hdr_model_dress(struct hdr_drawable *d);	/* 0 if it is not to be drawn */
+int hdr_model_dress(struct hdr_drawable *d, const struct entity *e);
 
 /* Make GLASS the panes of D, once that is dressed.  Returns whether it has any. */
 int hdr_model_glass(struct hdr_drawable *glass, const struct hdr_drawable *d);
