@@ -21,6 +21,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <time.h>
 
 #include <glad/gl.h>
 
@@ -36,6 +38,7 @@
 #include "graph_dev.h"
 #include "graph_dev/mesh_cache.h"
 #include "energy_beam.h"
+#include "particle_batch.h"
 #include "hdr_scene.h"
 #include "hdr_models.h"
 #include "hdr_beam_ribbon.h"
@@ -51,6 +54,23 @@
 #define BOLT_LIGHT_NEAR 10.0f		/* half as bright by here */
 #define BOLT_LIGHT_REACH 90.0f		/* and nothing past here */
 
+/* Of a torpedo, and seconds. */
+#define TORPEDO_SPEED 900.0f		/* as the server has it: TORPEDO_VELOCITY each tenth of a second */
+#define TORPEDO_TAIL 1			/* which of its parts */
+#define TORPEDO_FLICKER_HZ 24.0f
+#define TORPEDO_LIGHT 0.6f
+#define TORPEDO_LOST 1.0		/* out of sight for as long as this, and it is another */
+
+/* The sparks it drops behind it. */
+#define TRAIL_RATE 900.0f		/* a second */
+#define TRAIL_LIFE 0.32f
+#define TRAIL_CARRY 0.3f		/* how much of the torpedo's speed a spark leaves with */
+#define TRAIL_SPREAD 22.0f		/* and how fast it drifts aside */
+#define TRAIL_SHUTTER 0.002f		/* seconds of its flight a spark is drawn along */
+#define TRAIL_KELVIN 1700.0f
+#define TRAIL_BRIGHTNESS 1.5f
+#define MAX_SPARKS 1536
+
 /* And of a beam. */
 #define BEAM_CORE_RADIUS 0.7f
 #define BEAM_LIGHT_REACH 60.0f
@@ -63,7 +83,8 @@
 
 enum shot_kind { BOLT, BEAM, TRACTOR };
 
-static const struct material *bolt_material, *beam_material, *tractor_material, *flash_material;
+static const struct material *bolt_material, *beam_material, *tractor_material, *torpedo_material,
+				*flash_material;
 
 static struct shot {
 	enum shot_kind kind;
@@ -75,6 +96,25 @@ static struct shot {
 } shot[MAX_SHOTS];
 static int nshots;
 
+/* A torpedo is a head and a tail.  The game says only where it is, so its way is told by where it was
+ * first seen; and its sparks outlast it. */
+static const float torpedo_color[3] = { 1.0f, 0.13f, 0.04f };
+static const struct bolt_part torpedo_part[] = {
+	{ .length = 6.0f, .radius = 0.9f, .core = 22.0f, .glow = 1.6f, .taper = 0.4f },
+	{ .length = 44.0f, .radius = 0.45f, .core = 3.5f, .glow = 0.5f, .taper = 0.4f, .wander = 0.35f,
+		.restrike = 0.05f },
+};
+
+#define MAX_FLIGHTS 32
+static struct flight {
+	int number;			/* of its entity, */
+	double seen;			/* and when that was last there, or 0 if this is free */
+	double first[3], last[3];	/* in the game's coordinates */
+} flight[MAX_FLIGHTS];
+static double now;
+static struct particle_batch *sparks;
+static struct material sparks_material;
+
 static struct strip {
 	struct mesh *m;
 	struct hdr_streak streak;
@@ -85,11 +125,13 @@ static struct energy_beam beam;		/* the one being built */
 static struct energy_beam_curves *curves;
 
 void hdr_shots_are(const struct material *bolt, const struct material *beam_strip,
-			const struct material *tractor, const struct material *flash)
+			const struct material *tractor, const struct material *torpedo,
+			const struct material *flash)
 {
 	bolt_material = bolt;
 	beam_material = beam_strip;
 	tractor_material = tractor;
+	torpedo_material = torpedo;
 	flash_material = flash;
 }
 
@@ -100,7 +142,41 @@ float hdr_shots_flash_scale(const struct entity *e)
 
 void hdr_shots_begin(void)
 {
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	now = (double) t.tv_sec + 1e-9 * (double) t.tv_nsec;
 	nshots = 0;
+}
+
+/* Notes where a torpedo is. */
+static void track_torpedo(const struct entity *e, int number)
+{
+	const double at[3] = { e->x, e->y, e->z };
+	struct flight *f = NULL;
+	int i;
+
+	for (i = 0; i < MAX_FLIGHTS && !f; i++)
+		if (flight[i].seen > 0.0 && flight[i].number == number)
+			f = &flight[i];
+	if (f) {
+		double x = at[0] - f->last[0], y = at[1] - f->last[1], z = at[2] - f->last[2];
+		double most = 3.0 * TORPEDO_SPEED * (now - f->seen + 0.1);
+
+		/* Another has the entity of one that is gone. */
+		if (now - f->seen > TORPEDO_LOST || x * x + y * y + z * z > most * most)
+			memcpy(f->first, at, sizeof(f->first));
+	} else {
+		for (i = 0; i < MAX_FLIGHTS && !f; i++)
+			if (now - flight[i].seen > TORPEDO_LOST)
+				f = &flight[i];
+		if (!f)
+			return;
+		f->number = number;
+		memcpy(f->first, at, sizeof(f->first));
+	}
+	memcpy(f->last, at, sizeof(f->last));
+	f->seen = now;
 }
 
 static const struct weapon_look *look_of(unsigned int race)
@@ -120,6 +196,10 @@ int hdr_shots_take(const struct entity *e, int number, const struct camera_info 
 	union vec3 pos, x = { { 1.0f, 0.0f, 0.0f } };
 	struct shot *s = &shot[nshots];
 
+	if (m && m == torpedo_material) {
+		track_torpedo(e, number);
+		return 1;
+	}
 	if (!m || (m != bolt_material && m != beam_material && m != tractor_material))
 		return 0;
 	if (nshots >= MAX_SHOTS)
@@ -153,7 +233,7 @@ static void add_strip(struct hdr_scene *scene, int arc, const struct beam_ribbon
 	struct hdr_drawable *d;
 	int c;
 
-	if (nstrips >= HDR_SHOTS_MAX_DRAWABLES)
+	if (nstrips >= HDR_SHOTS_MAX_DRAWABLES - 1)	/* but for the sparks */
 		return;
 	if (!s->m) {
 		s->m = beam_ribbon_alloc();
@@ -194,6 +274,54 @@ static void light(struct hdr_drawable *d, const union vec3 *from, const float co
 	d->aux_light_wrap = wrap;
 }
 
+/* A straight streak, a part of what flies: from tail to head along dir, both distances from from. */
+static void add_streak(struct hdr_scene *scene, const struct beam_ribbon_view *view, const struct bolt_part *p,
+			const float color[3], const union vec3 *from, const union vec3 *dir, float tail,
+			float head, float width, float brightness, int number)
+{
+	const struct hdr_streak profile = { .core = p->core, .glow = p->glow, .sharpness = 45.0f,
+						.falloff = 60.0f, .edge_fade = 0.02f };
+	struct energy_beam_arc *a = &beam.arc[0];
+
+	energy_beam_defaults(&beam, p->radius * width);
+	beam.meander_amplitude = 0.0f;
+	beam.spiral_pitch = p->turn * (head - tail);
+	beam.spin = 0.0f;
+	beam.emitter_scale = 0.0f;
+	beam.impact_scale = 0.0f;
+	beam.end_roundness = 1.0f;
+	beam.taper_edge = p->taper * (head - tail);
+	beam.narcs = 1;
+	a->amplitude = p->wander;
+	a->offset_radius = p->apart;
+	a->offset_phase = p->phase;
+	a->flicker = 0.0f;
+	a->restrike = p->restrike;
+	a->brightness = brightness;
+	a->half_width = BOLT_STRIP_WIDTH * p->radius * width;
+	vec3_mul(&beam.emitter, dir, tail);
+	vec3_add_self(&beam.emitter, from);
+	vec3_mul(&beam.impact, dir, head);
+	vec3_add_self(&beam.impact, from);
+	energy_beam_build(&beam, &scene->camera_pos, scene->time + number, curves);
+	add_strip(scene, 0, view, BOLT_SMOOTH, color, &profile);
+}
+
+/* The light of what flies, on the first so many things in the scene. */
+static void light_things(struct hdr_scene *scene, int nthings, const union vec3 *at, const float color[3],
+			float gain)
+{
+	int i;
+
+	for (i = 0; i < nthings; i++) {
+		float r = vec3_dist(&scene->drawable[i].pos, at), edge = 1.0f - r / BOLT_LIGHT_REACH;
+
+		if (edge > 0.0f)
+			light(&scene->drawable[i], at, color,
+				gain * edge * edge / (1.0f + r / BOLT_LIGHT_NEAR), 0.0f);
+	}
+}
+
 static void add_bolt(struct hdr_scene *scene, const struct shot *s, const struct beam_ribbon_view *view,
 			int nthings)
 {
@@ -203,47 +331,135 @@ static void add_bolt(struct hdr_scene *scene, const struct shot *s, const struct
 
 	for (i = 0; i < BOLT_PARTS; i++) {
 		const struct bolt_part *p = &s->look->bolt[i];
-		const struct hdr_streak profile = { .core = p->core, .glow = p->glow, .sharpness = 45.0f,
-							.falloff = 60.0f, .edge_fade = 0.02f };
-		struct energy_beam_arc *a = &beam.arc[0];
 		float head = s->length - p->behind, tail = fmaxf(head - p->length, 0.0f);
 
 		if (p->length <= 0.0f || head - tail < 0.1f)
 			continue;
 		first = fmaxf(first, head);
 		last = fminf(last, tail);
-		energy_beam_defaults(&beam, p->radius * s->width);
-		beam.meander_amplitude = 0.0f;
-		beam.spiral_pitch = p->turn * (head - tail);
-		beam.spin = 0.0f;
-		beam.emitter_scale = 0.0f;
-		beam.impact_scale = 0.0f;
-		beam.end_roundness = 1.0f;
-		beam.taper_edge = p->taper * (head - tail);
-		beam.narcs = 1;
-		a->amplitude = p->wander;
-		a->offset_radius = p->apart;
-		a->offset_phase = p->phase;
-		a->flicker = 0.0f;
-		a->restrike = p->restrike;
-		a->brightness = 1.0f;
-		a->half_width = BOLT_STRIP_WIDTH * p->radius * s->width;
-		vec3_mul(&beam.emitter, &s->dir, tail);
-		vec3_add_self(&beam.emitter, &s->from);
-		vec3_mul(&beam.impact, &s->dir, head);
-		vec3_add_self(&beam.impact, &s->from);
-		energy_beam_build(&beam, &scene->camera_pos, scene->time + s->number, curves);
-		add_strip(scene, 0, view, BOLT_SMOOTH, s->look->bolt_color, &profile);
+		add_streak(scene, view, p, s->look->bolt_color, &s->from, &s->dir, tail, head, s->width, 1.0f,
+				s->number);
 	}
 	vec3_mul(&middle, &s->dir, 0.5f * (first + last));
 	vec3_add_self(&middle, &s->from);
-	for (i = 0; i < nthings; i++) {
-		float r = vec3_dist(&scene->drawable[i].pos, &middle), edge = 1.0f - r / BOLT_LIGHT_REACH;
+	light_things(scene, nthings, &middle, s->look->bolt_color, BOLT_LIGHT);
+}
 
-		if (edge > 0.0f)
-			light(&scene->drawable[i], &middle, s->look->bolt_color,
-				BOLT_LIGHT * edge * edge / (1.0f + r / BOLT_LIGHT_NEAR), 0.0f);
+/* 0 to 1, always the same for spark i of a torpedo. */
+static float chance(uint32_t seed, int i, uint32_t channel)
+{
+	uint32_t h = seed * 0x9e3779b1u ^ (uint32_t) i * 0x85ebca6bu ^ channel * 0xc2b2ae35u;
+
+	h ^= h >> 15;
+	h *= 0x2c1b3c6du;
+	h ^= h >> 12;
+	h *= 0x297a2d39u;
+	h ^= h >> 15;
+	return (float) (h >> 8) / 16777216.0f;
+}
+
+/* What has come off a torpedo by now and not yet gone out: it flew for so long, age seconds ago. */
+static void add_trail(const union vec3 *from, const union vec3 *dir, float flew, float age, uint32_t seed)
+{
+	int i, first = (int) (fmaxf(age - TRAIL_LIFE, 0.0f) * TRAIL_RATE), last = (int) (flew * TRAIL_RATE);
+
+	for (i = first; i < last; i++) {
+		float left = ((float) i + chance(seed, i, 1)) / TRAIL_RATE;	/* when it did */
+		float life = TRAIL_LIFE * (0.3f + 0.7f * chance(seed, i, 2)), t = age - left, heat;
+		union vec3 aside, way;
+		struct particle *p;
+
+		if (t < 0.0f || t >= life)
+			continue;
+		p = particle_batch_add(sparks);
+		if (!p)
+			return;
+		vec3_init(&aside, chance(seed, i, 3) - 0.5f, chance(seed, i, 4) - 0.5f,
+				chance(seed, i, 5) - 0.5f);
+		vec3_mul(&way, dir, TORPEDO_SPEED * TRAIL_CARRY * chance(seed, i, 6));
+		vec3_mul_self(&aside, 2.0f * TRAIL_SPREAD);
+		vec3_add_self(&way, &aside);
+		heat = 1.0f - t / life;
+		p->kind = PARTICLE_SPARK;
+		vec3_mul(&p->streak, &way, TRAIL_SHUTTER);
+		vec3_mul(&p->pos, dir, TORPEDO_SPEED * left);
+		vec3_add_self(&p->pos, from);
+		vec3_mul_self(&way, t);
+		vec3_add_self(&p->pos, &way);
+		p->radius = 0.03f + 0.05f * chance(seed, i, 7);
+		p->emission = TRAIL_BRIGHTNESS * heat * heat;
+		p->temperature = TRAIL_KELVIN * (0.5f + 0.5f * heat);
+		p->seed = chance(seed, i, 8);
 	}
+}
+
+static void add_torpedo(struct hdr_scene *scene, const struct flight *f, const struct beam_ribbon_view *view,
+			int nthings)
+{
+	float gone, flicker, since = (float) (now - f->seen);
+	union vec3 from, at, dir;
+	int i;
+
+	vec3_init(&from, f->first[0] - scene->origin[0], f->first[1] - scene->origin[1],
+			f->first[2] - scene->origin[2]);
+	vec3_init(&at, f->last[0] - scene->origin[0], f->last[1] - scene->origin[1],
+			f->last[2] - scene->origin[2]);
+	vec3_sub(&dir, &at, &from);
+	gone = vec3_magnitude(&dir);
+	if (gone < 0.1f || since > TRAIL_LIFE)
+		return;
+	vec3_mul_self(&dir, 1.0f / gone);
+	add_trail(&from, &dir, gone / TORPEDO_SPEED, gone / TORPEDO_SPEED + since, f->number);
+	if (since > 0.0f)
+		return;
+	flicker = 0.8f + 0.4f * chance(f->number, (int) (fmod(now, 1000.0) * TORPEDO_FLICKER_HZ), 9);
+	light_things(scene, nthings, &at, torpedo_color, TORPEDO_LIGHT * flicker);
+	for (i = 0; i <= TORPEDO_TAIL; i++)
+		add_streak(scene, view, &torpedo_part[i], torpedo_color, &from, &dir,
+				fmaxf(gone - torpedo_part[i].length, 0.0f), gone, 1.0f, flicker, f->number);
+}
+
+/* All the torpedoes, and their sparks as one drawable. */
+static void add_torpedoes(struct hdr_scene *scene, const struct beam_ribbon_view *view, int nthings)
+{
+	struct hdr_drawable *d;
+	int i;
+
+	if (!sparks) {
+		sparks = particle_batch_new(MAX_SPARKS);
+		if (!sparks)
+			return;
+		mesh_graph_dev_init(sparks->m);
+		material_init_particles(&sparks_material);
+	}
+	particle_batch_clear(sparks);
+	for (i = 0; i < MAX_FLIGHTS; i++)
+		if (flight[i].seen > 0.0)
+			add_torpedo(scene, &flight[i], view, nthings);
+	if (sparks->n == 0)
+		return;
+	particle_batch_build(sparks, &scene->camera_pos, &scene->camera_forward, &scene->camera_up);
+	((struct mesh_gl_info *) sparks->m->graph_ptr)->generation++;
+	sparks_material.particles.time = (float) fmod(now, 1000.0);
+	d = &scene->drawable[scene->ndrawables++];
+	memset(d, 0, sizeof(*d));
+	d->m = sparks->m;
+	d->material = &sparks_material;
+	d->scale = 1.0f;
+	d->orientation = identity_quat;
+	d->alpha = 1.0f;
+	d->no_cast_shadow = 1;
+}
+
+/* Whether there is any torpedo, or sparks of one, to draw. */
+static int any_torpedo(void)
+{
+	int i;
+
+	for (i = 0; i < MAX_FLIGHTS; i++)
+		if (flight[i].seen > 0.0 && now - flight[i].seen <= TRAIL_LIFE)
+			return 1;
+	return 0;
 }
 
 /* The one look for all, and the tractor's: thin, fast and crackling, or slow, broad and running back
@@ -311,7 +527,7 @@ void hdr_shots_add(struct hdr_scene *scene, int width, int height)
 	int i, nthings = scene->ndrawables;	/* that they can light */
 
 	nstrips = 0;
-	if (nshots == 0 || height <= 0)
+	if ((nshots == 0 && !any_torpedo()) || height <= 0)
 		return;
 	if (!curves) {
 		curves = calloc(1, sizeof(*curves));
@@ -331,4 +547,6 @@ void hdr_shots_add(struct hdr_scene *scene, int width, int height)
 		else
 			add_beam(scene, &shot[i], &view, scene->fov / height, nthings);
 	}
+	if (any_torpedo())
+		add_torpedoes(scene, &view, nthings);
 }

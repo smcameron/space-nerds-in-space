@@ -28131,7 +28131,7 @@ static int load_static_textures(void)
 			"textures/laserflash.png", MATERIAL_BILLBOARD_TYPE_SPHERICAL, 1);
 #ifndef USE_GLES
 	hdr_shots_are(&green_phaser_material, &red_laser_material, &blue_tractor_material,
-			&laserflash_material);
+			&red_torpedo_material, &laserflash_material);
 #endif
 	load_texture_mapped_unlit_material(&warp_effect_material,
 			"textures/warp-effect.png", MATERIAL_BILLBOARD_TYPE_SPHERICAL, 1);

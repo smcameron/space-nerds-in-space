@@ -25,15 +25,17 @@ struct entity;
 struct camera_info;
 struct hdr_scene;
 
-/* The game's laser bolts and beams, and its tractor beam, drawn by the HDR renderer as light: bright
+/* The game's laser bolts and beams, its torpedoes and its tractor beam, drawn by the HDR renderer as light: bright
  * cores, or crackling arcs, that light what they pass, in place of the game's sprites.  Their colours
  * and shapes are in hdr_weapon_look.c, one for all, or if hdr_models.txt says so one for each race. */
 
 /* The materials the game draws them with, by which an entity is known for one: a bolt, which is a rod
  * along x, growing to its full length; a beam and the tractor's, strips along x as long as their
- * scale; and the flash where a beam strikes.  An entity's variant is the race whose it is. */
+ * scale; a torpedo, which only has a place; and the flash where a beam strikes.  An entity's variant is
+ * the race whose it is. */
 void hdr_shots_are(const struct material *bolt, const struct material *beam,
-			const struct material *tractor, const struct material *flash);
+			const struct material *tractor, const struct material *torpedo,
+			const struct material *flash);
 
 /* The most drawables that a frame's shots come to. */
 #define HDR_SHOTS_MAX_DRAWABLES 128
