@@ -127,8 +127,8 @@ check_for_unexpected_lockdir()
 	if [ -d "$1" ]
 	then
 		printf "\nUnexpected lock directory $1 found.\n" 1>&2
-		printf "Perhaps the server process $2 is already running. If not, perhaps\n" 1>&1
-		printf "it crashed and if so, then this lock directory should be removed.\n\n" 1>&2
+		printf "Perhaps the server process $2 is already running. If not, perhaps\n" 1>&2
+		printf "it crashed, and if so, then the one that starts now takes this over.\n\n" 1>&2
 	fi
 }
 
@@ -468,7 +468,7 @@ check_for_bad_lockfiles()
 		then
 			printf "\n" 1>&2
 			printf "WARNING: lockdir %s found, but no corresponding snis_server process!\n" "$x" 1>&2
-			printf "You may need to execute the following command: rmdir %s\n" "$x" 1>&2
+			printf "Perhaps it crashed. The next one to start takes this over.\n" 1>&2
 			printf "\n" 1>&2
 		fi
 	done

@@ -379,7 +379,7 @@ _COMMONOBJS=mathutils.o snis_alloc.o snis_socket_io.o snis_marshal.o \
 		${NET_TRANSPORT_OBJ}
 COMMONOBJS=$(patsubst %,$(OD)/%,${_COMMONOBJS}) mikktspace/mikktspace.o
 
-_SERVEROBJS=snis_server.o starbase-comms.o \
+_SERVEROBJS=snis_server.o lock_dir.o starbase-comms.o \
 		power-model.o quat.o vec4.o matrix.o snis_event_callback.o space-part.o fleet.o \
 		docking_port.o elastic_collision.o snis_nl.o spelled_numbers.o \
 		snis_server_tracker.o snis_bridge_update_packet.o solarsystem_config.o a_star.o \
@@ -388,7 +388,7 @@ _SERVEROBJS=snis_server.o starbase-comms.o \
 		ship_registration.o talking_stick.o transport_contract.o
 SERVEROBJS=${COMMONOBJS} $(patsubst %,$(OD)/%,${_SERVEROBJS})
 
-_MULTIVERSEOBJS=snis_multiverse.o snis_marshal.o snis_socket_io.o mathutils.o mtwist.o stacktrace.o \
+_MULTIVERSEOBJS=snis_multiverse.o lock_dir.o snis_marshal.o snis_socket_io.o mathutils.o mtwist.o stacktrace.o \
 		snis_scram.o quat.o string-utils.o key_value_parser.o snis_bridge_update_packet.o \
 		pthread_util.o rootcheck.o starmap_adjacency.o replacement_assets.o snis_asset_dir.o \
 		snis_bin_dir.o snis_licenses.o net_utils.o commodities.o ${NET_TRANSPORT_OBJ}
@@ -472,7 +472,7 @@ TESTPROGS=bin/test-matrix bin/test-mathutils bin/test-space-partition \
 		bin/test_marshal bin/test-quat bin/test-fleet bin/test-mtwist \
 		bin/test-commodities bin/test_solarsystem_config \
 		bin/test_mesh_fracture bin/test_wled \
-		bin/test_key_value_parser bin/test_stringutils \
+		bin/test_key_value_parser bin/test_stringutils bin/test_lock_dir \
 		bin/test_transport_contract bin/test_snis_ship_type \
 		bin/test_nonuniform_random_sampler bin/test_starbase_metadata \
 		bin/test_ssgl_addrs bin/test-scram
@@ -672,7 +672,7 @@ BINARY_NAMES=snis_client snis_server snis_limited_client snis_multiverse nebula_
 	infinite-taunt names stl_parser test_key_value_parser test-matrix test-mathutils test-space-partition \
 	test_marshal test-quat test-fleet test-mtwist device-io-sample-1 test_nonuniform_random_sampler \
 	test-commodities test-obj-parser test_solarsystem_config test_crater print_ship_attributes \
-	test_snis_dmx snis_test_audio check-endianness test_stringutils yoke-test-program \
+	test_snis_dmx snis_test_audio check-endianness test_stringutils test_lock_dir yoke-test-program \
 	test_mesh_fracture test_wled test_snis_ship_type test_transport_contract
 ${BINARY_NAMES}:
 	@echo "You probably meant: make bin/$@" 1>&2
@@ -1085,6 +1085,9 @@ bin/test-matrix:	matrix.c Makefile ${BIN}
 
 bin/test-mathutils:	mathutils.c mathutils.h Makefile ${BIN} ${OD}/mtwist.o
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -DTEST_MATHUTILS -o $@ mathutils.c ${OD}/mtwist.o -lm
+
+bin/test_lock_dir:	lock_dir.c lock_dir.h Makefile ${BIN}
+	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -DTEST_LOCK_DIR -o $@ lock_dir.c
 
 bin/test_stringutils:	test_stringutils.c Makefile ${BIN} ${ODT} ${OD}/string-utils.o ${OD}/stacktrace.o
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ test_stringutils.c ${OD}/string-utils.o ${OD}/stacktrace.o

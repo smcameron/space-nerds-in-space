@@ -60,6 +60,7 @@
 #include "arraysize.h"
 #include "container-of.h"
 #include "string-utils.h"
+#include "lock_dir.h"
 #include "mtwist.h"
 #include "build_bug_on.h"
 #include "ssgl/ssgl.h"
@@ -34841,9 +34842,10 @@ static void create_lock_or_die(char *location)
 
 	snprintf(snis_server_lockfile, sizeof(snis_server_lockfile) - 1, "/tmp/snis_server_lock.%s", location);
 	catch_sigterm();
-	rc = mkdir(snis_server_lockfile, 0755);
+	rc = lock_dir_take(snis_server_lockfile);
 	if (rc != 0) {
-		fprintf(stderr, "%s: Failed to create lockdir %s, exiting.\n", logprefix(), snis_server_lockfile);
+		fprintf(stderr, "%s: Failed to take lockdir %s, exiting: %s\n", logprefix(), snis_server_lockfile,
+			rc < 0 ? "a snis_server that is running has it" : strerror(rc));
 		exit(1);
 	}
 	atexit(cleanup_lockfile);

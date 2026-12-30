@@ -75,6 +75,7 @@ persisted in a simple database by snis_multiverse.
 #include "net_utils.h"
 #include "quat.h"
 #include "string-utils.h"
+#include "lock_dir.h"
 #include "key_value_parser.h"
 #include "build_bug_on.h"
 #include "snis_bridge_update_packet.h"
@@ -301,10 +302,11 @@ static void create_lock_or_die(void)
 	int rc;
 
 	snprintf(snis_multiverse_lockfile, sizeof(snis_multiverse_lockfile) - 1, "/tmp/snis_multiverse_lock");
-	rc = mkdir(snis_multiverse_lockfile, 0755);
+	rc = lock_dir_take(snis_multiverse_lockfile);
 	if (rc != 0) {
-		fprintf(stderr, "%s: Failed to create lockdir %s, exiting.\n",
-				"snis_multiverse", snis_multiverse_lockfile);
+		fprintf(stderr, "%s: Failed to take lockdir %s, exiting: %s\n",
+				"snis_multiverse", snis_multiverse_lockfile,
+				rc < 0 ? "a snis_multiverse that is running has it" : strerror(rc));
 		exit(1);
 	}
 	atexit(cleanup_lockfile);
@@ -2356,19 +2358,14 @@ static void parse_options(int argc, char *argv[], char **lobby_name, char **nick
 		usage(); /* no return */
 }
 
-static int snis_server_lockfile_exists(char *starsystem_name)
+static int snis_server_is_locked(char *starsystem_name)
 {
 	char name[PATH_MAX], snis_server_lockfile[PATH_MAX];
-	struct stat statbuf;
-	int rc;
 
 	strcpy(name, starsystem_name);
 	uppercase(name);
 	snprintf(snis_server_lockfile, sizeof(snis_server_lockfile) - 1, "/tmp/snis_server_lock.%s", name);
-	rc = stat(snis_server_lockfile, &statbuf);
-	if (rc < 0 && errno == ENOENT)
-		return 0;
-	return 1;
+	return lock_dir_is_held(snis_server_lockfile);
 }
 
 static void shell_quote_single(const char *src, char *dst, size_t dst_size)
@@ -2468,7 +2465,7 @@ static void maybe_startup_snis_server(int n)
 				pthread_mutex_unlock(&service_mutex);
 				return;
 			}
-			if (snis_server_lockfile_exists(starsystem[i].starsystem_name)) {
+			if (snis_server_is_locked(starsystem[i].starsystem_name)) {
 				pthread_mutex_unlock(&service_mutex);
 				return;
 			}
@@ -2504,9 +2501,9 @@ static void maybe_shutdown_snis_server(int n)
 				pthread_mutex_unlock(&service_mutex);
 				return; /* It's already not running. */
 			}
-			if (!snis_server_lockfile_exists(starsystem[i].starsystem_name)) {
+			if (!snis_server_is_locked(starsystem[i].starsystem_name)) {
 				if (debuglevel > 0)
-					fprintf(stderr, "%s already not running (no lock file)\n",
+					fprintf(stderr, "%s already not running (nobody has its lock)\n",
 						starsystem[i].starsystem_name);
 				pthread_mutex_unlock(&service_mutex);
 				return; /* It's already not running */
