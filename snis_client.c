@@ -8213,28 +8213,17 @@ static int universe_timestamp_sample_compare_less(const void *a, const void *b,
 	return 0;
 }
 
-#ifndef USE_GLES
-/* How far a hit's light goes on a shield, 0 to 1: the server does not say what it was that hit. */
-#define SHIELD_HIT_POWER 0.4f
-
-/* How strong something's shield is, 0 to 1, as far as we know: our own ship's always, and another's
- * while what science found out of it is remembered; otherwise it is taken to be up. */
-static float known_shield_strength(const struct snis_entity *o)
-{
-	int most = 255;
-
-	if (o->id != my_ship_id && !o->sdata.science_data_known)
-		return 1.0f;
-	if (o->type == OBJTYPE_NPCSHIP && o->tsd.ship.shiptype < nshiptypes)
-		most = ship_type[o->tsd.ship.shiptype].max_shield_strength;
-	return most > 0 ? fminf(1.0f, (float) o->sdata.shield_strength / most) : 0.0f;
-}
-#endif
-
 static void do_whatever_detonate_does(uint32_t id, double x, double y, double z,
 					__attribute__((unused)) uint32_t time,
-					__attribute__((unused)) double fractional_time)
+					__attribute__((unused)) double fractional_time,
+					__attribute__((unused)) uint8_t hit_by,
+					__attribute__((unused)) uint8_t shield)
 {
+#ifndef USE_GLES
+	/* How far each lights a shield, 0 to 1 */
+	static const float power[] = { [DETONATE_LASER] = 0.25f, [DETONATE_LASERBEAM] = 0.5f,
+					[DETONATE_TORPEDO] = 1.0f };
+#endif
 	int i;
 	struct snis_entity *o;
 	float radius;
@@ -8271,7 +8260,7 @@ static void do_whatever_detonate_does(uint32_t id, double x, double y, double z,
 	add_shield_effect(o, radius, &orientation);
 #ifndef USE_GLES
 	if (o->type != OBJTYPE_WARPGATE)
-		hdr_shield_struck(o->entity, &v, SHIELD_HIT_POWER, known_shield_strength(o),
+		hdr_shield_struck(o->entity, &v, power[hit_by <= DETONATE_TORPEDO ? hit_by : 0], shield / 255.0f,
 					o->type == OBJTYPE_STARBASE);
 #endif
 }
@@ -8281,19 +8270,21 @@ static int process_detonate(void)
 	unsigned char buffer[100];
 	int rc;
 	uint32_t id, time;
+	uint8_t hit_by, shield;
 	double x, y, z, fractional_time;
 
-	rc = read_and_unpack_buffer(buffer, "wSSSwU",
+	rc = read_and_unpack_buffer(buffer, "wSSSwUbb",
 			&id,
 			&x, (int32_t) UNIVERSE_DIM,
 			&y, (int32_t) UNIVERSE_DIM,
 			&z, (int32_t) UNIVERSE_DIM,
 			&time,
-			&fractional_time, (uint32_t) 5);
+			&fractional_time, (uint32_t) 5,
+			&hit_by, &shield);
 	if (rc)
 		return rc;
 	pthread_mutex_lock(&universe_mutex);
-	do_whatever_detonate_does(id, x, y, z, time, fractional_time);
+	do_whatever_detonate_does(id, x, y, z, time, fractional_time, hit_by, shield);
 	pthread_mutex_unlock(&universe_mutex);
 	return 0;
 }

@@ -258,7 +258,7 @@ int snis_opcode_def_init(void)
 	rc |= init_opcode_def(OPCODE_REQUEST_UNIVERSE_TIMESTAMP, "b");
 	rc |= init_opcode_def(OPCODE_UPDATE_UNIVERSE_TIMESTAMP, "bbwS");
 	rc |= init_opcode_def(OPCODE_UPDATE_BUILD_INFO, "n/a");
-	rc |= init_opcode_def(OPCODE_DETONATE, "bwSSSwU");
+	rc |= init_opcode_def(OPCODE_DETONATE, "bwSSSwUbb");
 	rc |= init_opcode_def(OPCODE_ENSCRIPT, "n/a");
 	rc |= init_opcode_def(OPCODE_NAV_TRIDENT_MODE, "bwb");
 	rc |= init_opcode_def(OPCODE_ATMOSPHERIC_FRICTION, "b");

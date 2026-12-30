@@ -3366,7 +3366,7 @@ static void inflict_rts_main_base_laser_damage(struct snis_entity *o, struct sni
 }
 
 static void send_detonate_packet(struct snis_entity *o, double x, double y, double z,
-				uint32_t time, double fractional_time);
+				uint32_t time, double fractional_time, uint8_t hit_by);
 static void send_silent_ship_damage_packet(struct snis_entity *o);
 
 static struct snis_entity *lookup_entity_by_id(uint32_t id)
@@ -4687,7 +4687,8 @@ static void torpedo_collision_detection(void *context, void *entity)
 		t->tsd.starbase.under_attack = 1;
 		add_starbase_attacker(t, o->tsd.torpedo.ship_id);
 		calculate_laser_starbase_damage(t, snis_randn(255));
-		send_detonate_packet(t, ix, iy, iz, impact_time, impact_fractional_time);
+		send_detonate_packet(t, ix, iy, iz, impact_time, impact_fractional_time,
+					DETONATE_TORPEDO);
 		if (!t->alive)
 			delete_from_clients_and_server(t);
 		return;
@@ -4699,7 +4700,8 @@ static void torpedo_collision_detection(void *context, void *entity)
 			do_collision_impulse(t, o);
 		calculate_torpedo_damage(t, o->tsd.torpedo.targeted_system);
 		send_ship_damage_packet(t);
-		send_detonate_packet(t, ix, iy, iz, impact_time, impact_fractional_time);
+		send_detonate_packet(t, ix, iy, iz, impact_time, impact_fractional_time,
+					DETONATE_TORPEDO);
 		attack_your_attacker(t, lookup_entity_by_id(o->tsd.torpedo.ship_id));
 		if (t->type == OBJTYPE_BRIDGE)
 			trigger_wled_hit_effect(t->id);
@@ -4968,7 +4970,8 @@ static void laser_collision_detection(void *context, void *entity)
 	if (t->type == OBJTYPE_STARBASE) {
 		t->tsd.starbase.under_attack = 1;
 		/* FIXME: looks like lasers do not harm starbases... seems wrong */
-		send_detonate_packet(t, ix, iy, iz, impact_time, impact_fractional_time);
+		send_detonate_packet(t, ix, iy, iz, impact_time, impact_fractional_time,
+					DETONATE_LASER);
 		if (!t->alive)
 			delete_from_clients_and_server(t);
 		return;
@@ -4979,7 +4982,8 @@ static void laser_collision_detection(void *context, void *entity)
 			(float) o->tsd.laser.power * LASER_PROJECTILE_BOOST, o->tsd.laser.targeted_system);
 		send_ship_damage_packet(t);
 		attack_your_attacker(t, lookup_entity_by_id(o->tsd.laser.ship_id));
-		send_detonate_packet(t, ix, iy, iz, impact_time, impact_fractional_time);
+		send_detonate_packet(t, ix, iy, iz, impact_time, impact_fractional_time,
+					DETONATE_LASER);
 		if (t->type == OBJTYPE_BRIDGE)
 			trigger_wled_hit_effect(t->id);
 	}
@@ -15592,7 +15596,7 @@ static int add_laserbeam(uint32_t origin, uint32_t target, int alive, uint8_t ta
 	vec3_mul_self(&impact_point, 100.0); /* server doesn't know radius */
 
 	send_detonate_packet(t, t->x - impact_point.v.x,
-			t->y - impact_point.v.y, t->z - impact_point.v.z, 0, 0.0);
+			t->y - impact_point.v.y, t->z - impact_point.v.z, 0, 0.0, DETONATE_LASERBEAM);
 	return i;
 }
 
@@ -28592,16 +28596,23 @@ static void send_generic_ship_damage_packet(struct snis_entity *o, uint8_t opcod
 }
 
 static void send_detonate_packet(struct snis_entity *o, double x, double y, double z,
-				uint32_t time, double fractional_time)
+				uint32_t time, double fractional_time, uint8_t hit_by)
 {
 	struct packed_buffer *pb;
+	int most = 255, shield = 0;
 
-	pb = snis_opcode_pkt("bwSSSwU", OPCODE_DETONATE,
+	if (o->type == OBJTYPE_NPCSHIP)
+		most = ship_type[o->tsd.ship.shiptype].max_shield_strength;
+	if (most > 0)
+		shield = o->sdata.shield_strength >= most ? 255 : 255 * o->sdata.shield_strength / most;
+
+	pb = snis_opcode_pkt("bwSSSwUbb", OPCODE_DETONATE,
 			o->id,
 			x, (int32_t) UNIVERSE_DIM,
 			y, (int32_t) UNIVERSE_DIM,
 			z, (int32_t) UNIVERSE_DIM,
-			time, fractional_time, (uint32_t) 5);
+			time, fractional_time, (uint32_t) 5,
+			hit_by, (uint8_t) shield);
 	if (pb)
 		send_packet_to_all_clients(pb, ROLE_ALL);
 }
