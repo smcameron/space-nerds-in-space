@@ -27973,6 +27973,16 @@ static int too_far_away_to_care(struct game_client *c, struct snis_entity *o)
 	struct snis_entity *ship = &go[c->ship_index];
 	double dx, dz, dist;
 
+	/* A laser beam has no place of its own, only those of the things at its two ends.  It is so
+	 * soon over that if it is not sent at once it may never be seen. */
+	if (o->type == OBJTYPE_LASERBEAM) {
+		int origin = lookup_by_id(o->tsd.laserbeam.origin);
+		int target = lookup_by_id(o->tsd.laserbeam.target);
+
+		return (origin < 0 || too_far_away_to_care(c, &go[origin])) &&
+			(target < 0 || too_far_away_to_care(c, &go[target]));
+	}
+
 	dx = (ship->x - o->x);
 	dz = (ship->z - o->z);
 	dist = (dx * dx) + (dz * dz);
