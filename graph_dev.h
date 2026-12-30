@@ -75,6 +75,7 @@ extern int graph_dev_draws_ship_death(void);
  * graph_dev_shadow_map_set_cascade() before drawing that cascade's casters. */
 #define SHADOW_MAP_DISABLED 0
 #define SHADOW_MAP_ENABLED 1
+extern int graph_dev_shadow_map_enabled;	/* for tools (e.g. shadow_lab) to tune by address */
 extern void graph_dev_shadow_map(int status); /* enable/disable shadow map */
 extern int graph_dev_shadow_map_status(void); /* returns SHADOW_MAP_ENABLED or SHADOW_MAP_DISABLED */
 extern void graph_dev_set_shadow_cascades(const struct mat44d *world_to_lightclip, int n);
