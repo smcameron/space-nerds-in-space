@@ -58,6 +58,10 @@
 #include "png_utils.h"
 #include "arraysize.h"
 #include "snis_xwindows_hacks.h"
+#ifndef USE_GLES
+#include "hdr/hdr_entities.h"
+#include "hdr/hdr_renderer.h"
+#endif
 
 #define DEFAULT_FOV (40.0 * M_PI / 180.0)
 #define FPS 60
@@ -76,6 +80,10 @@ static float FOV = DEFAULT_FOV;
 static int display_frame_stats = 1;
 static int frame_counter = 0;
 static int reload_shaders = 0;
+static int use_hdr = 0;			/* draw with the HDR renderer; see hdr/hdr_renderer.h */
+static const char *picture_file;	/* save a picture here, say how long a frame takes, and quit */
+static double picture_draw_time = 1.0e6;	/* the least of its frames, as others may be drawing too */
+#define PICTURE_FRAME 240		/* once the textures have loaded and the exposure has settled */
 static int helpmode = 0;
 static int help_page = 0;
 static SDL_Window *screen;
@@ -2394,11 +2402,29 @@ static void draw_hud(void)
 
 static struct entity_context *cx;
 
+static void quit(int code);
+
+/* The window as it stands, before it is swapped, as a PNG. */
+static void save_picture(const char *filename)
+{
+	unsigned char *pixels = malloc((size_t) real_screen_width * real_screen_height * 3);
+
+	if (!pixels)
+		return;
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+	glPixelStorei(GL_PACK_ALIGNMENT, 1);
+	glReadPixels(0, 0, real_screen_width, real_screen_height, GL_RGB, GL_UNSIGNED_BYTE, pixels);
+	if (png_utils_write_png_image(filename, pixels, real_screen_width, real_screen_height, 0, 1))
+		fprintf(stderr, "shadow_lab: could not write %s\n", filename);
+	free(pixels);
+}
+
 static void draw_screen(void)
 {
 	int i;
 	union vec3 fwd, up, right, at;
 	float near_plane, far_plane, fov;
+	double draw_began = time_now_double();
 
 	glClearColor(0.0, 0.0, 0.0, 0.0);
 	graph_dev_start_frame();
@@ -2577,16 +2603,27 @@ static void draw_screen(void)
 	entity_readd_star_field(cx);
 #endif
 
+#ifndef USE_GLES
+	entity_context_set_scene_renderer(cx, use_hdr ? hdr_render_entities : NULL);
+#endif
 	render_skybox(cx);
 	render_entities(cx);
 	remove_all_entity(cx);
 
-	draw_hud();
+	if (!picture_file)
+		draw_hud();
 	if (helpmode)
 		draw_help_screen();
 
 	graph_dev_end_frame();
 	glFinish();
+	if (picture_file && frame_counter >= PICTURE_FRAME / 2)
+		picture_draw_time = fmin(picture_draw_time, time_now_double() - draw_began);
+	if (picture_file && frame_counter >= PICTURE_FRAME) {
+		printf("shadow_lab: %.2f ms a frame\n", 1000.0 * picture_draw_time);
+		save_picture(picture_file);
+		quit(0);
+	}
 	SDL_GL_SwapWindow(screen);
 	frame_counter++;
 }
@@ -2641,6 +2678,9 @@ static void handle_key_down(SDL_Keysym *keysym)
 		} else {
 			helpmode = 0;
 		}
+		break;
+	case SDLK_F9:
+		use_hdr = !use_hdr;
 		break;
 	case SDLK_F10:
 		reload_shaders = 1;
@@ -2976,6 +3016,7 @@ static void usage(void)
 {
 	fprintf(stderr,
 		"usage: shadow_lab [--asset-dir DIR] [--solarsystem-dir DIR] [--solarsystem NAME]\n"
+		"                  [--hdr] [--picture FILE]\n"
 		"  --asset-dir DIR        where the artwork lives.  Defaults to the same place the\n"
 		"                         game looks (SNIS_ASSET_DIR, then XDG_DATA_HOME, then\n"
 		"                         ~/.local/share/space-nerds-in-space/share/snis).\n"
@@ -2983,7 +3024,10 @@ static void usage(void)
 		"                         is not the asset dir -- for previewing configs being\n"
 		"                         edited outside the asset tree.  Images still come from\n"
 		"                         the asset dir.\n"
-		"  --solarsystem NAME     which solar system to open on.  Default: the first found.\n");
+		"  --solarsystem NAME     which solar system to open on.  Default: the first found.\n"
+		"  --hdr                  draw with the HDR renderer.  F9 changes between them.\n"
+		"  --picture FILE         save a picture of the opening view as a PNG, say how\n"
+		"                         long a frame took to draw, and quit.\n");
 	exit(1);
 }
 
@@ -2993,6 +3037,8 @@ static void parse_options(int argc, char *argv[], const char **want_solarsystem)
 		{ "asset-dir", required_argument, NULL, 'a' },
 		{ "solarsystem-dir", required_argument, NULL, 'd' },
 		{ "solarsystem", required_argument, NULL, 's' },
+		{ "hdr", no_argument, NULL, 'H' },
+		{ "picture", required_argument, NULL, 'p' },
 		{ "help", no_argument, NULL, 'h' },
 		{ NULL, 0, NULL, 0 },
 	};
@@ -3000,7 +3046,7 @@ static void parse_options(int argc, char *argv[], const char **want_solarsystem)
 	int c;
 
 	strlcpy(asset_dir, override_asset_dir(), sizeof(asset_dir));
-	while ((c = getopt_long(argc, argv, "a:d:s:h", options, NULL)) != -1) {
+	while ((c = getopt_long(argc, argv, "a:d:s:Hp:h", options, NULL)) != -1) {
 		switch (c) {
 		case 'a':
 			strlcpy(asset_dir, optarg, sizeof(asset_dir));
@@ -3010,6 +3056,12 @@ static void parse_options(int argc, char *argv[], const char **want_solarsystem)
 			break;
 		case 's':
 			*want_solarsystem = optarg;
+			break;
+		case 'H':
+			use_hdr = 1;
+			break;
+		case 'p':
+			picture_file = optarg;
 			break;
 		default:
 			usage();
@@ -3061,6 +3113,10 @@ int main(int argc, char *argv[])
 	 * so the star-light tint looks the same here as it will in game. */
 	graph_dev_set_tonemapping_gain(1.10);
 	setup_sun_billboard();
+#ifndef USE_GLES
+	/* The scene's star is wherever suits it, so its light does not fall off with distance. */
+	hdr_set_star_reference_distance(0.0);
+#endif
 
 	discover_solarsystems();
 	if (nsolarsystems == 0) {
@@ -3108,6 +3164,9 @@ int main(int argc, char *argv[])
 			}
 			if (reload_shaders) {
 				graph_dev_reload_all_shaders();
+#ifndef USE_GLES
+				hdr_renderer_reload_shaders();
+#endif
 				reload_shaders = 0;
 			}
 			frame++;
