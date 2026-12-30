@@ -50,6 +50,7 @@ enum model_state { UNWANTED, HIDDEN, LOADING, READY, FAILED };
 static struct hdr_model {
 	char file[64];			/* the game's */
 	char prefix[PATH_MAX];		/* ours */
+	char part[32];			/* of them, or "" for the whole */
 	const struct mesh *game_mesh;	/* NULL until the game has read it */
 	struct thrust_attachment_point *ports;
 	enum model_state state;
@@ -89,6 +90,7 @@ static const struct map {
 void hdr_models_read_list(const char *asset_dir)
 {
 	char path[PATH_MAX + 32], line[1024], file[64], prefix[512];
+	char *plus;
 	FILE *f;
 
 	nmodels = 0;
@@ -110,6 +112,11 @@ void hdr_models_read_list(const char *asset_dir)
 			h->state = HIDDEN;
 			nmodels++;
 			continue;
+		}
+		plus = strrchr(h->prefix, '+');
+		if (plus) {
+			snprintf(h->part, sizeof(h->part), "-%s", plus + 1);
+			*plus = '\0';
 		}
 		snprintf(path, sizeof(path), "%s-ports.h", h->prefix);
 		h->ports = read_thrust_attachments(path, 1.0f);
@@ -137,6 +144,7 @@ void hdr_model_attach(const struct mesh *m, const char *file)
 			memset(h, 0, sizeof(*h));
 			memcpy(h->file, model[i].file, sizeof(h->file));
 			memcpy(h->prefix, model[i].prefix, sizeof(h->prefix));
+			memcpy(h->part, model[i].part, sizeof(h->part));
 			h->state = model[i].state;
 			h->ports = model[i].ports;
 			h->game_mesh = m;
@@ -272,7 +280,7 @@ static void ask(struct hdr_model *h)
 
 	if (h->step == 0) {
 		errand.map = NULL;
-		snprintf(errand.path, sizeof(errand.path), "%s.slide", h->prefix);
+		snprintf(errand.path, sizeof(errand.path), "%s%s.slide", h->prefix, h->part);
 	} else {
 		errand.map = &maps[h->step - 1];
 		snprintf(errand.path, sizeof(errand.path), "%s-%s.ktx2", h->prefix, errand.map->name);

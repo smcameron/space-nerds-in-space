@@ -567,6 +567,44 @@ fail:
 	return -1;
 }
 
+/* Is triangle T, which has the points A and B, the only one that has them both? */
+static int is_open_edge(const struct slider *s, int t, int a, int b)
+{
+	int i;
+
+	for (i = s->first[a]; i >= 0; i = s->next[i]) {
+		const int *p = &s->point[i - i % 3];
+
+		if (i / 3 != t && !s->dead[i / 3] && (p[0] == b || p[1] == b || p[2] == b))
+			return 0;
+	}
+	return 1;
+}
+
+/* Where a surface ends, as a moving part's does where it was cut from the rest, it is as much a loss
+ * for its edge to draw back along the surface as to leave it: so the edge counts as a plane too, square
+ * to the triangle with the normal N. */
+static void hold_edge(struct slider *s, const double *n, int a, int b)
+{
+	const double *p = s->pos[a];
+	double e[3], out[3], length = 0.0;
+	struct quadric q;
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		e[i] = s->pos[b][i] - p[i];
+		length += e[i] * e[i];
+	}
+	length = sqrt(length);
+	if (length <= 0.0)
+		return;
+	for (i = 0; i < 3; i++)
+		out[i] = (e[(i + 1) % 3] * n[(i + 2) % 3] - e[(i + 2) % 3] * n[(i + 1) % 3]) / length;
+	quadric_plane(&q, out, p, length * length);
+	quadric_add(&s->q[a], &q);
+	quadric_add(&s->q[b], &q);
+}
+
 /* Each point's list of corners, and the planes of the triangles there. */
 static void gather(struct slider *s)
 {
@@ -604,6 +642,9 @@ static void gather(struct slider *s)
 		quadric_plane(&q, n, p0, area);
 		for (k = 0; k < 3; k++)
 			quadric_add(&s->q[s->point[i + k]], &q);
+		for (k = 0; k < 3; k++)
+			if (is_open_edge(s, i / 3, s->point[i + k], s->point[i + (k + 1) % 3]))
+				hold_edge(s, n, s->point[i + k], s->point[i + (k + 1) % 3]);
 	}
 }
 
@@ -854,7 +895,8 @@ struct mesh_slide *mesh_slide_build(const struct mesh *m)
 	for (i = 0; i < s.npoints; i++)
 		if (consider(&s, i))
 			goto fail;
-	while (out->nlevels < MESH_SLIDE_MAX_LEVELS && s.live >= FEWEST_TRIANGLES) {
+	/* However few triangles there are, there is one level of them */
+	while (out->nlevels < MESH_SLIDE_MAX_LEVELS && (!out->nlevels || s.live >= FEWEST_TRIANGLES)) {
 		int before = s.live;
 
 		if (build_level(&s, &out->level[out->nlevels++]))

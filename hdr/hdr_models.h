@@ -44,6 +44,9 @@ struct thrust_attachment_point;
  * destroyer-glass.obj, if there is one, is its windows' panes, and -glass.txt what they are like:
  * what each lets through of red, green and blue, and the albedo of the film on them.
  *
+ * A model in two parts that move apart from each other, as a turret's gun and base do, has one set
+ * of maps: pbr/turret/turret+gun is the mesh turret-gun.slide with the maps of turret.
+ *
  * "none" in place of the files' name is a model that is not to be drawn at all: a part that the
  * detailed ones have of their own.
  *
