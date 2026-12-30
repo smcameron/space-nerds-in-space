@@ -53,6 +53,13 @@ void hdr_set_star_reference_distance(float distance)
 	reference_distance = distance;
 }
 
+static float exposure;
+
+void hdr_set_exposure(float stops)
+{
+	exposure = stops;
+}
+
 static char *sky_file;
 static unsigned int sky_cubemap;	/* sky_file, loaded; 0 if it is not, or could not be */
 static int sky_tried;
@@ -300,6 +307,7 @@ int hdr_render_entities(struct entity_context *cx)
 	}
 	scene.sky_level = last_level;
 	graph_dev_get_gravitational_lenses(scene.lens_dir, scene.lens_params);
+	settings.exposure_compensation = exposure;
 	settings.smaa = !graph_dev_antialiases();
 	scene.pbr = &settings;
 	clock_gettime(CLOCK_MONOTONIC, &now);

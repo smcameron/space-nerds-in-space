@@ -747,6 +747,7 @@ static int planetary_lightning = 1; /* tweakable */
 static struct mesh *planetary_lightning_mesh[NLIGHTNINGS] = { 0 };
 static struct entity *sun_entity = NULL;
 static int use_hdr = 0; /* tweakable: draw the main view with the HDR renderer */
+static float hdr_exposure = 0.75; /* tweakable: stops brighter than it would be */
 static int lens_flare_enabled = 1; /* tweakable */
 static float lens_flare_intensity = 0.15; /* tweakable */
 static float low_poly_threshold = 200.0; /* tweakable */
@@ -12196,6 +12197,7 @@ static void maybe_rebuild_star_field(void)
 static void choose_main_view_renderer(void)
 {
 #ifndef USE_GLES
+	hdr_set_exposure(hdr_exposure);
 	entity_context_set_scene_renderer(ecx, use_hdr ? hdr_render_entities : NULL);
 #endif
 }
@@ -23028,6 +23030,8 @@ static struct tweakable_var_descriptor client_tweak[] = {
 		&star_radius, 'f', 1.0, 100000.0, 2812.5, 0, 0, 0, 0 },
 	{ "HDR", "0 OR 1 TO DRAW THE MAIN VIEW AS USUAL OR WITH THE HDR RENDERER",
 		&use_hdr, 'i', 0.0, 0.0, 0.0, 0, 1, 0, 0 },
+	{ "HDR_EXPOSURE", "STOPS BRIGHTER OR DARKER THAN IT WOULD BE TO DRAW WITH THE HDR RENDERER",
+		&hdr_exposure, 'f', -4.0, 4.0, 0.75, 0, 0, 0, 0 },
 	{ "SUN_STYLE", "0 OR 1 TO DRAW THE STAR AS A TEXTURE OR WITH THE SUN SHADER",
 		&sun_style, 'i', 0.0, 0.0, 0.0, 0, 1, 1, 0 },
 	{ "STAR_TEMPERATURE", "1900 TO 40000 KELVIN - BLACKBODY COLOUR OF THE STAR AND ITS LIGHT",
