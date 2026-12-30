@@ -60,6 +60,10 @@ struct thrust_attachment_point;
  *
  *	weapons:Zarkon zarkon
  *
+ * and its shields be one of the styles in hdr_shields.c:
+ *
+ *	shield:Zarkon facets
+ *
  * "none" in place of the files' name is a model that is not to be drawn at all: a part that the
  * detailed ones have of their own.
  *
@@ -77,6 +81,9 @@ struct thrust_attachment_point;
 
 /* The name of the look that this race's weapons have, or NULL for the one for all. */
 const char *hdr_model_weapons(unsigned int race);
+
+/* And its shields' style, likewise. */
+const char *hdr_model_shield(unsigned int race);
 
 /* Read the list; no file is no list.  Call it before the models are read. */
 void hdr_models_read_list(const char *asset_dir);

@@ -362,7 +362,8 @@ ifeq (${USE_GLES},0)
 GLADCFLAGS=-Iextern/glad/include
 # The HDR renderer, which only desktop OpenGL can run
 HDR_OBJS=hdr_entities.o hdr_renderer.o hdr_gl.o hdr_blackbody.o hdr_ktx2.o hdr_planets.o hdr_models.o \
-		hdr_shots.o hdr_beam_ribbon.o hdr_weapon_look.o energy_beam.o mesh_slide.o mesh_slide_file.o
+		hdr_shots.o hdr_beam_ribbon.o hdr_weapon_look.o energy_beam.o \
+		hdr_shields.o hdr_shield_form.o hdr_shield_motion.o hdr_shield_shell.o mesh_slide.o mesh_slide_file.o
 GRAPH_OBJS=glad-gl.o graph_dev_opengl.o ${COMMON_GRAPH_OBJS} opengl_cap.o ${HDR_OBJS}
 else
 GLADCFLAGS=-Iextern/glad-es/include -DUSE_GLES=1

@@ -141,6 +141,7 @@ static void read_jet(struct hdr_model *h, const char *text)
 
 static char race_name[MAX_RACES][32];
 static char race_weapons[MAX_RACES][32];	/* the name of their look, or "" */
+static char race_shield[MAX_RACES][32];		/* and of their shields' style */
 
 /* The number of the race of this name, from 1; 0 if there are too many. */
 static unsigned int race_number(const char *name)
@@ -172,6 +173,11 @@ const char *hdr_model_weapons(unsigned int race)
 	return race > 0 && race <= MAX_RACES && race_weapons[race - 1][0] ? race_weapons[race - 1] : NULL;
 }
 
+const char *hdr_model_shield(unsigned int race)
+{
+	return race > 0 && race <= MAX_RACES && race_shield[race - 1][0] ? race_shield[race - 1] : NULL;
+}
+
 void hdr_models_read_list(const char *asset_dir)
 {
 	char path[PATH_MAX + 32], line[1024], file[64], prefix[512], jet[32], race[32];
@@ -181,6 +187,7 @@ void hdr_models_read_list(const char *asset_dir)
 
 	nmodels = 0;
 	memset(race_weapons, 0, sizeof(race_weapons));
+	memset(race_shield, 0, sizeof(race_shield));
 	snprintf(path, sizeof(path), "%s/hdr_models.txt", asset_dir);
 	f = fopen(path, "r");
 	if (!f)
@@ -193,11 +200,12 @@ void hdr_models_read_list(const char *asset_dir)
 		n = sscanf(line, "%63s %511s %31s %31s", file, prefix, jet, race);
 		if (n < 2)
 			continue;
-		if (strncmp(file, "weapons:", 8) == 0) {
-			unsigned int whose = race_number(file + 8);
+		if (strncmp(file, "weapons:", 8) == 0 || strncmp(file, "shield:", 7) == 0) {
+			unsigned int whose = race_number(strchr(file, ':') + 1);
 
 			if (whose)
-				snprintf(race_weapons[whose - 1], sizeof(race_weapons[0]), "%.31s", prefix);
+				snprintf(file[0] == 'w' ? race_weapons[whose - 1] : race_shield[whose - 1],
+						sizeof(race_shield[0]), "%.31s", prefix);
 			continue;
 		}
 		memset(h, 0, sizeof(*h));

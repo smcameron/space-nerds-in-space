@@ -136,6 +136,7 @@
 #include "hdr/hdr_planets.h"
 #include "hdr/hdr_models.h"
 #include "hdr/hdr_shots.h"
+#include "hdr/hdr_shields.h"
 #include "hdr/hdr_ktx2.h"
 #include "hdr/hdr_renderer.h"
 #endif
@@ -4948,6 +4949,8 @@ static void add_shield_effect(struct snis_entity *o,
 		update_entity_orientation(e, orientation);
 		update_entity_visibility(e, 1);
 		entity_update_alpha(e, 0.25);
+		if (o->type != OBJTYPE_WARPGATE)
+			update_entity_variant(e, 1);	/* the HDR renderer has a shield of its own for it */
 	}
 	memset(&spark[i], 0, sizeof(spark[i]));
 	set_object_location(&spark[i], o->x, o->y, o->z);
@@ -8210,6 +8213,24 @@ static int universe_timestamp_sample_compare_less(const void *a, const void *b,
 	return 0;
 }
 
+#ifndef USE_GLES
+/* How far a hit's light goes on a shield, 0 to 1: the server does not say what it was that hit. */
+#define SHIELD_HIT_POWER 0.4f
+
+/* How strong something's shield is, 0 to 1, as far as we know: our own ship's always, and another's
+ * while what science found out of it is remembered; otherwise it is taken to be up. */
+static float known_shield_strength(const struct snis_entity *o)
+{
+	int most = 255;
+
+	if (o->id != my_ship_id && !o->sdata.science_data_known)
+		return 1.0f;
+	if (o->type == OBJTYPE_NPCSHIP && o->tsd.ship.shiptype < nshiptypes)
+		most = ship_type[o->tsd.ship.shiptype].max_shield_strength;
+	return most > 0 ? fminf(1.0f, (float) o->sdata.shield_strength / most) : 0.0f;
+}
+#endif
+
 static void do_whatever_detonate_does(uint32_t id, double x, double y, double z,
 					__attribute__((unused)) uint32_t time,
 					__attribute__((unused)) double fractional_time)
@@ -8248,6 +8269,11 @@ static void do_whatever_detonate_does(uint32_t id, double x, double y, double z,
 	quat_from_u2v(&orientation, &u, &v, NULL);
 
 	add_shield_effect(o, radius, &orientation);
+#ifndef USE_GLES
+	if (o->type != OBJTYPE_WARPGATE)
+		hdr_shield_struck(o->entity, &v, SHIELD_HIT_POWER, known_shield_strength(o),
+					o->type == OBJTYPE_STARBASE);
+#endif
 }
 
 static int process_detonate(void)

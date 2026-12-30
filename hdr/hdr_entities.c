@@ -44,6 +44,7 @@
 #include "hdr_planets.h"
 #include "hdr_models.h"
 #include "hdr_shots.h"
+#include "hdr_shields.h"
 #include "hdr_entities.h"
 
 #define MAX_IRRADIANCE_RATIO 4096.0f	/* 64 times nearer than the reference distance */
@@ -148,6 +149,21 @@ static int is_planets_air(const struct entity *e)
 		e->parent->material_ptr->type == MATERIAL_TEXTURED_PLANET;
 }
 
+/* The game's own shield effect, a ball and the glow round it, on something whose shield hdr_shields.c
+ * draws: the game gives the ball a variant to say so.  Not when seen from inside, though, as our own is:
+ * the ship is not drawn then, nor its shield, and the ball's tint is what tells of the hit. */
+static int is_old_shield(const struct entity *e, const struct camera_info *c)
+{
+	const struct entity *ball = e->parent ? e->parent : e;
+	float x = ball->x - c->x, y = ball->y - c->y, z = ball->z - c->z;
+	float radius;
+
+	if (!ball->variant || !ball->material_ptr || ball->material_ptr->type != MATERIAL_TEXTURED_SHIELD)
+		return 0;
+	radius = ball->high_poly->radius * ball->scale.v.x;
+	return x * x + y * y + z * z > radius * radius;
+}
+
 static void drawable_from_entity(struct hdr_drawable *d, struct entity *e, const struct camera_info *c)
 {
 	memset(d, 0, sizeof(*d));
@@ -246,8 +262,8 @@ int hdr_render_entities(struct entity_context *cx)
 	float nearest_sun = 0.0f, distance;
 	int i, rc, n = cx->nnear_to_far_entity_depth;
 
-	if (2 * n + HDR_SHOTS_MAX_DRAWABLES > room) {	/* a ship's windows are a drawable of their own */
-		int want = 2 * n + HDR_SHOTS_MAX_DRAWABLES;
+	if (3 * n + HDR_SHOTS_MAX_DRAWABLES > room) {	/* a ship's windows and shield are drawables too */
+		int want = 3 * n + HDR_SHOTS_MAX_DRAWABLES;
 		struct hdr_drawable *more = realloc(scene.drawable, want * sizeof(*more));
 
 		if (!more)
@@ -260,10 +276,14 @@ int hdr_render_entities(struct entity_context *cx)
 	scene.ndrawables = 0;
 	hdr_jets_begin(cx->maxobjs);
 	hdr_shots_begin();
+	hdr_shields_begin();
 	for (i = 0; i < n; i++) {
 		struct entity *e = &cx->entity_list[cx->near_to_far_entity_depth[i]];
-		struct hdr_drawable *d = &scene.drawable[scene.ndrawables];
+		struct hdr_drawable *d = &scene.drawable[scene.ndrawables], shell;
+		int shielded;
 
+		if (is_old_shield(e, c))
+			continue;
 		if (hdr_shots_take(e, cx->near_to_far_entity_depth[i], c))
 			continue;
 		drawable_from_entity(d, e, c);
@@ -281,10 +301,13 @@ int hdr_render_entities(struct entity_context *cx)
 		hdr_jet_dress(d, cx, e);
 		if (!hdr_model_dress(d, e))
 			continue;
+		shielded = hdr_shield_dress(&shell, d, e);
 		if (d->slide || textures_ready(d->material))
 			scene.ndrawables++;
 		if (hdr_model_glass(&scene.drawable[scene.ndrawables], d))
 			scene.ndrawables++;
+		if (shielded)
+			scene.drawable[scene.ndrawables++] = shell;
 	}
 
 	vec3_init(&scene.camera_pos, 0.0f, 0.0f, 0.0f);
