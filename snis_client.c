@@ -1757,6 +1757,68 @@ static int update_ship_sdata(uint32_t id, uint8_t subclass, char *name,
 	return 0;
 }
 
+enum shot_kind { SHOT_BEAM, SHOT_TORPEDO, SHOT_MISSILE };
+
+/* Where on the ship that fires it a shot comes out, from the ship's middle, if its model has a place. */
+static int shot_leaves_from(__attribute__((unused)) const struct snis_entity *ship,
+				__attribute__((unused)) enum shot_kind kind, __attribute__((unused)) uint32_t shot,
+				__attribute__((unused)) const union vec3 *toward,
+				__attribute__((unused)) union vec3 *from)
+{
+#ifndef USE_GLES
+	static const enum hdr_gun_kind gun[] = { HDR_GUN_BEAM, HDR_GUN_TORPEDO, HDR_GUN_MISSILE };
+
+	if (use_hdr && ship->entity && (ship->type == OBJTYPE_BRIDGE || ship->type == OBJTYPE_NPCSHIP))
+		return hdr_model_muzzle(ship->entity, gun[kind], shot, toward, from);
+#endif
+	return 0;
+}
+
+static void launch_shot(struct shot_launch *launch, const struct snis_entity *ship, enum shot_kind kind,
+			uint32_t shot, const union vec3 *toward)
+{
+	launch->at = shot_leaves_from(ship, kind, shot, toward, &launch->from) ? time_now_double() : 0.0;
+}
+
+/* Draw it on its way from the gun to its path, once it has been moved along that. */
+static void ease_shot_from_gun(__attribute__((unused)) struct snis_entity *o,
+				__attribute__((unused)) struct shot_launch *launch)
+{
+#ifndef USE_GLES
+	float left;
+
+	if (launch->at == 0.0 || !o->entity)
+		return;
+	left = hdr_guns_ease(time_now_double() - launch->at);
+	if (left <= 0.0f)
+		launch->at = 0.0;
+	update_entity_pos(o->entity, o->x + left * launch->from.v.x, o->y + left * launch->from.v.y,
+				o->z + left * launch->from.v.z);
+#endif
+}
+
+/* The ship of this type nearest to here: a missile's update does not say who fired it. */
+static struct snis_entity *shooter_near(double x, double y, double z, uint8_t shiptype)
+{
+	double d2, nearest = 300.0 * 300.0;
+	struct snis_entity *found = NULL;
+	int i;
+
+	for (i = 0; i <= snis_object_pool_highest_object(pool); i++) {
+		struct snis_entity *s = &go[i];
+
+		if (!s->alive || (s->type != OBJTYPE_BRIDGE && s->type != OBJTYPE_NPCSHIP) ||
+			s->tsd.ship.shiptype != shiptype)
+			continue;
+		d2 = dist3dsqrd(s->x - x, s->y - y, s->z - z);
+		if (d2 < nearest) {
+			nearest = d2;
+			found = s;
+		}
+	}
+	return found;
+}
+
 static int update_torpedo(uint32_t id, uint32_t timestamp, double x, double y, double z, uint32_t ship_id)
 {
 	int i;
@@ -1774,10 +1836,22 @@ static int update_torpedo(uint32_t id, uint32_t timestamp, double x, double y, d
 		if (i < 0)
 			return i;
 		go[i].tsd.torpedo.ship_id = ship_id;
+		go[i].tsd.torpedo.launch.at = 0.0;
+		go[i].tsd.torpedo.under_way = 0;
 		myship = find_my_ship();
 		if (myship && myship->id == ship_id)
 			weapons_camera_shake = 1.0;
 	} else {
+		union vec3 way = { { x - go[i].x, y - go[i].y, z - go[i].z } };
+		int shooter = lookup_object_by_id(ship_id);
+
+		/* Which way it goes, and so which gun it is from, shows only once it has moved */
+		if (!go[i].tsd.torpedo.under_way && vec3_magnitude(&way) > 1.0f) {
+			go[i].tsd.torpedo.under_way = 1;
+			vec3_mul_self(&way, 10000.0f / vec3_magnitude(&way));
+			if (shooter >= 0)
+				launch_shot(&go[i].tsd.torpedo.launch, &go[shooter], SHOT_TORPEDO, id, &way);
+		}
 		update_generic_object(i, timestamp, x, y, z, 0.0, 0.0, 0.0, &identity_quat, 1);
 		e = go[i].entity;
 		if (e)
@@ -1798,6 +1872,7 @@ static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, d
 	struct entity *thrust_entity[2];
 	int nthrust_ports = 0;
 	unsigned int race = crews_race(crew, shiptype);
+	struct snis_entity *shooter;
 #if 0
 	struct snis_entity *myship;
 #endif
@@ -1820,6 +1895,10 @@ static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, d
 		go[i].tsd.missile.target_id = (uint32_t) -1;
 		go[i].tsd.missile.ship_type = shiptype;
 		go[i].tsd.missile.crew = crew;
+		shooter = shooter_near(x, y, z, shiptype);
+		go[i].tsd.missile.launch.at = 0.0;
+		if (shooter)
+			launch_shot(&go[i].tsd.missile.launch, shooter, SHOT_MISSILE, id, NULL);
 		if (e && nthrust_ports == 2) { /* one for thrust, one for flare */
 			go[i].tsd.missile.thrust_entity[0] = thrust_entity[0];
 			go[i].tsd.missile.thrust_entity[1] = thrust_entity[1];
@@ -1982,9 +2061,13 @@ static void laserbeam_move(struct snis_entity *o)
 		offset.v.y += origin->y;
 		offset.v.z += origin->z;
 	} else {
-		offset.v.x = origin->x;
-		offset.v.y = origin->y;
-		offset.v.z = origin->z;
+		union vec3 from, toward = { { target->x - origin->x, target->y - origin->y, target->z - origin->z } };
+
+		if (!shot_leaves_from(origin, SHOT_BEAM, o->id, &toward, &from))
+			vec3_init(&from, 0.0f, 0.0f, 0.0f);
+		offset.v.x = origin->x + from.v.x;
+		offset.v.y = origin->y + from.v.y;
+		offset.v.z = origin->z + from.v.z;
 	}
 	/* The + (o->id & 0x7) -4 is to offset consistently from the camera, +1, +2 so they aren't all 0. */
 	target_vector.v.x = target->x - offset.v.x + (o->id & 0x7) - 4;
@@ -4773,9 +4856,11 @@ static void move_objects(void)
 			break;
 		case OBJTYPE_TORPEDO:
 			move_object(timestamp, o, &interpolate_oriented_object);
+			ease_shot_from_gun(o, &o->tsd.torpedo.launch);
 			break;
 		case OBJTYPE_MISSILE:
 			move_object(timestamp, o, &interpolate_oriented_object);
+			ease_shot_from_gun(o, &o->tsd.missile.launch);
 			update_shading_planet(o);
 			break;
 		case OBJTYPE_ASTEROID:

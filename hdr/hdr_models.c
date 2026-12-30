@@ -63,6 +63,7 @@ static struct hdr_model {
 	int jet;			/* enum hdr_jet_kind */
 	float jet_wide;
 	struct thrust_attachment_point *ports;
+	struct hdr_guns guns;
 	char rock;			/* the kind of rock it is, or 0 */
 	char monster;			/* the kind of rock its hide is like, for the space monster, or 0 */
 	struct hdr_bent_mesh *bent;	/* its mesh */
@@ -256,6 +257,9 @@ void hdr_models_read_list(const char *asset_dir)
 		read_jet(h, n >= 3 ? jet : "game");
 		snprintf(path, sizeof(path), "%s-ports.h", h->prefix);
 		h->ports = read_thrust_attachments(path, 1.0f);
+		snprintf(path, sizeof(path), "%s-guns.txt", h->prefix);
+		if (hdr_guns_read(&h->guns, path))
+			fprintf(stderr, "hdr_models: %s has lines that are not guns\n", path);
 		nmodels++;
 	}
 	fclose(f);
@@ -291,6 +295,7 @@ void hdr_model_attach(const struct mesh *m, const char *file)
 			h->jet = model[i].jet;
 			h->jet_wide = model[i].jet_wide;
 			h->ports = model[i].ports;
+			h->guns = model[i].guns;
 			h->game_mesh = m;
 			return;
 		}
@@ -326,6 +331,32 @@ struct thrust_attachment_point *hdr_model_ports(const struct mesh *m, unsigned i
 	struct hdr_model *h = lookup(m, race);
 
 	return h ? h->ports : NULL;
+}
+
+int hdr_model_muzzle(const struct entity *e, enum hdr_gun_kind kind, unsigned int shot,
+			const union vec3 *toward, union vec3 *from)
+{
+	const struct hdr_model *h = lookup(e->high_poly, e->variant);
+	float scale = vec3_cwise_max(&e->scale);
+	union vec3 aim;
+	int gun;
+
+	if (!h || h->state != READY || h->guns.n == 0 || scale <= 0.0f)
+		return 0;
+	if (toward) {
+		union quat back;
+
+		quat_inverse(&back, &e->orientation);
+		quat_rot_vec(&aim, toward, &back);
+		vec3_mul_self(&aim, 1.0f / scale);
+	}
+	gun = hdr_guns_pick(&h->guns, kind, shot, toward ? aim.vec : NULL);
+	if (gun < 0)
+		return 0;
+	vec3_init(from, h->guns.gun[gun].pos[0], h->guns.gun[gun].pos[1], h->guns.gun[gun].pos[2]);
+	vec3_mul_self(from, scale);
+	quat_rot_vec_self(from, &e->orientation);
+	return 1;
 }
 
 /* PREFIX-detail.txt: "scale S", the tiles' repeats across the layout, and "brush F", how many times

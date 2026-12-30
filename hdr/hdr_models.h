@@ -20,11 +20,14 @@
 #ifndef HDR_MODELS_H__
 #define HDR_MODELS_H__
 
+#include "hdr_guns.h"
+
 struct mesh;
 struct entity_context;
 struct entity;
 struct hdr_drawable;
 struct thrust_attachment_point;
+union vec3;
 
 /* Detailed models with physically based maps, which the HDR renderer draws in place of the game's.
  *
@@ -38,6 +41,7 @@ struct thrust_attachment_point;
  * That is pbr/destroyer/destroyer.slide, the mesh, which make_slide_mesh makes, facing along x in
  * the game's own units: ship_types.txt's turns and scaling, and the halving that every ship gets,
  * are for the game's model only.  destroyer-ports.h is where its engines are, in the same units.
+ * destroyer-guns.txt, optional, is where its shots come out: hdr_guns.h.
  * And its maps, all optional, as the labs' compress_maps
  * makes them: destroyer-albedo.ktx2, -normal, -orm (occlusion, roughness, metalness), -emission,
  * -ext (clear coat and iridescence), and -detail_mask with the tiles it chooses between and
@@ -110,6 +114,12 @@ struct thrust_attachment_point *hdr_model_ports(const struct mesh *m, unsigned i
 
 /* Is E one of the game's own limbs of a space monster that is drawn whole? */
 int hdr_model_is_limb(const struct entity *e);
+
+/* Where a shot leaves the ship drawn as E: how far from its middle, turned as it is.  SHOT is any number
+ * of the shot's own; TOWARD, from the ship's middle to what it is aimed at, or NULL.  Returns 0 if that
+ * model has no such place, or one that looks that way. */
+int hdr_model_muzzle(const struct entity *e, enum hdr_gun_kind kind, unsigned int shot,
+			const union vec3 *toward, union vec3 *from);
 
 /* The solar system is now the one of this name, and has this kind of rock (0: go by the name). */
 void hdr_models_set_system(const char *name, char rock);

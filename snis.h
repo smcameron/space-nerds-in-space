@@ -811,9 +811,17 @@ struct laser_data {
 #endif
 };
 
+/* Client side: a shot is drawn leaving its gun, though the server has it start in the ship's middle. */
+struct shot_launch {
+	union vec3 from;	/* the gun, from the ship's middle */
+	double at;		/* time_now_double(), or 0 if it is drawn where it is */
+};
+
 struct torpedo_data {
 	uint32_t power;
 	uint32_t ship_id;
+	struct shot_launch launch;
+	uint8_t under_way;	/* client side: it has been seen to move */
 #ifdef SNIS_SERVER_DATA
 	uint8_t targeted_system;
 #endif
@@ -985,6 +993,7 @@ struct missile_data {
 	uint8_t ship_type; /* of the ship that fired it, or NO_SHIP_TYPE */
 	uint8_t crew; /* that ship's faction, or NO_CREW */
 	struct entity *thrust_entity[2]; /* one for exhaust jet, one for exhaust flare */
+	struct shot_launch launch;
 #ifdef SNIS_SERVER_DATA
 	uint8_t targeted_system;
 #endif
