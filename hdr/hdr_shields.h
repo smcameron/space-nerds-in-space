@@ -30,15 +30,31 @@ union vec3;
  * client knows of their shields.  What it is made of is one style for all, or if hdr_models.txt says so
  * one for each race; a station's is of eighty panes. */
 
-/* A ship, or a station, has been struck from this way, a vector from it to the hit, this hard, with a
- * shield as strong as this now, both 0 to 1.  From any thread. */
-void hdr_shield_struck(const struct entity *e, const union vec3 *way, float power, float strength,
-			int is_station);
+enum hdr_hit_kind { HDR_HIT_BOLT, HDR_HIT_BEAM, HDR_HIT_TORPEDO };
+
+/* A ship, or a station, has been struck by one of these from this way, a vector from it to the hit, with
+ * a shield as strong as this now, 0 to 1.  From any thread. */
+void hdr_shield_struck(const struct entity *e, const union vec3 *way, enum hdr_hit_kind kind,
+			float strength, int is_station);
 
 /* For each frame, first of all. */
 void hdr_shields_begin(void);
 
 /* The shell of the ship that D has been made from entity E for, if it has one to be seen; 0 if not. */
 int hdr_shield_dress(struct hdr_drawable *shell, const struct hdr_drawable *d, const struct entity *e);
+
+/* How far along its way a beam of this length goes, from from in the unit direction dir, before it meets
+ * the shield of what it ends in the middle of, or if that is down the hull: the whole length if that is
+ * nothing lately struck.  Once every ship in the scene has been dressed; places are the scene's. */
+float hdr_shield_beam_reach(const union vec3 *from, const union vec3 *dir, float length);
+
+/* The hits on hulls whose shields are down, after that; returns how many, at most max. */
+struct hdr_bare_hit {
+	enum hdr_hit_kind kind;
+	union vec3 at, normal;		/* in the scene; and a unit vector off the hull */
+	float age;			/* seconds */
+	unsigned int seed;
+};
+int hdr_shields_bare_hits(struct hdr_bare_hit *hit, int max);
 
 #endif

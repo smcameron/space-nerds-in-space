@@ -45,6 +45,7 @@
 #include "hdr_models.h"
 #include "hdr_shots.h"
 #include "hdr_shields.h"
+#include "hdr_hull_hits.h"
 #include "hdr_entities.h"
 
 #define MAX_IRRADIANCE_RATIO 4096.0f	/* 64 times nearer than the reference distance */
@@ -148,6 +149,9 @@ static int is_planets_air(const struct entity *e)
 	return e->parent && e->parent->material_ptr &&
 		e->parent->material_ptr->type == MATERIAL_TEXTURED_PLANET;
 }
+
+/* That are not made of an entity. */
+#define EXTRA_DRAWABLES (HDR_SHOTS_MAX_DRAWABLES + HDR_HULL_HITS_MAX_DRAWABLES)
 
 /* The game's own shield effect, a ball and the glow round it, on something whose shield hdr_shields.c
  * draws: the game gives the ball a variant to say so.  Not when seen from inside, though, as our own is:
@@ -262,8 +266,8 @@ int hdr_render_entities(struct entity_context *cx)
 	float nearest_sun = 0.0f, distance;
 	int i, rc, n = cx->nnear_to_far_entity_depth;
 
-	if (3 * n + HDR_SHOTS_MAX_DRAWABLES > room) {	/* a ship's windows and shield are drawables too */
-		int want = 3 * n + HDR_SHOTS_MAX_DRAWABLES;
+	if (3 * n + EXTRA_DRAWABLES > room) {	/* a ship's windows and shield are drawables too */
+		int want = 3 * n + EXTRA_DRAWABLES;
 		struct hdr_drawable *more = realloc(scene.drawable, want * sizeof(*more));
 
 		if (!more)
@@ -287,7 +291,8 @@ int hdr_render_entities(struct entity_context *cx)
 		if (hdr_shots_take(e, cx->near_to_far_entity_depth[i], c))
 			continue;
 		drawable_from_entity(d, e, c);
-		d->scale *= hdr_shots_flash_scale(e);
+		if (hdr_shots_is_flash(e))
+			d->scale *= hdr_shots_flash(scene.ndrawables);
 		if (d->material && d->material->type == MATERIAL_SUN) {
 			float off = vec3_dist(&d->pos, &scene.light_pos);
 
@@ -334,6 +339,7 @@ int hdr_render_entities(struct entity_context *cx)
 
 	graph_dev_begin_other_renderer(&target.fbo, &target.x, &target.y, &target.width, &target.height);
 	hdr_shots_add(&scene, target.width, target.height);
+	hdr_hull_hits_add(&scene);
 	hdr_models_load_some();
 	if (!sky_tried)
 		last_sky = 0;	/* a new texture may be given an old one's number */

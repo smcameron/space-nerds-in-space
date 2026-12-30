@@ -363,7 +363,7 @@ GLADCFLAGS=-Iextern/glad/include
 # The HDR renderer, which only desktop OpenGL can run
 HDR_OBJS=hdr_entities.o hdr_renderer.o hdr_gl.o hdr_blackbody.o hdr_ktx2.o hdr_planets.o hdr_models.o \
 		hdr_shots.o hdr_beam_ribbon.o hdr_weapon_look.o energy_beam.o \
-		hdr_shields.o hdr_shield_form.o hdr_shield_motion.o hdr_shield_shell.o mesh_slide.o mesh_slide_file.o
+		hdr_shields.o hdr_hull_hits.o hdr_shield_form.o hdr_shield_motion.o hdr_shield_shell.o mesh_slide.o mesh_slide_file.o
 GRAPH_OBJS=glad-gl.o graph_dev_opengl.o ${COMMON_GRAPH_OBJS} opengl_cap.o ${HDR_OBJS}
 else
 GLADCFLAGS=-Iextern/glad-es/include -DUSE_GLES=1
@@ -422,7 +422,7 @@ _VIEWER_COMMON_OBJS=shader.o ${GRAPH_OBJS} snis_graph.o \
 				snis_typeface.o snis_font.o string-utils.o ui_colors.o liang-barsky.o \
 				bline.o vec4.o open-simplex-noise.o replacement_assets.o \
 				snis_xwindows_hacks.o workqueue.o pthread_util.o \
-				thrust_attachment.o particle_batch.o
+				thrust_attachment.o particle_batch.o ship_death.o ship_death_fireball.o
 
 _SDLCLIENTOBJS=mesh_viewer.o ${_VIEWER_COMMON_OBJS}
 SDLCLIENTOBJS=$(patsubst %,$(OD)/%,${_SDLCLIENTOBJS}) mikktspace/mikktspace.o

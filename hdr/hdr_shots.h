@@ -47,7 +47,9 @@ void hdr_shots_begin(void);
 int hdr_shots_take(const struct entity *e, int number, const struct camera_info *c);
 void hdr_shots_add(struct hdr_scene *scene, int width, int height);
 
-/* How large to draw entity E: 1 but for a beam's flash, which the game's strip needs larger. */
-float hdr_shots_flash_scale(const struct entity *e);
+/* Whether an entity is a beam's flash; and to say which of the scene's drawables one is: it is moved to
+ * where the beam ends.  Returns how large to draw it, as the game's strip needs it larger. */
+int hdr_shots_is_flash(const struct entity *e);
+float hdr_shots_flash(int drawable);
 
 #endif

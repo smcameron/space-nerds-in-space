@@ -8220,9 +8220,8 @@ static void do_whatever_detonate_does(uint32_t id, double x, double y, double z,
 					__attribute__((unused)) uint8_t shield)
 {
 #ifndef USE_GLES
-	/* How far each lights a shield, 0 to 1 */
-	static const float power[] = { [DETONATE_LASER] = 0.25f, [DETONATE_LASERBEAM] = 0.5f,
-					[DETONATE_TORPEDO] = 1.0f };
+	static const enum hdr_hit_kind kind[] = { [DETONATE_LASER] = HDR_HIT_BOLT,
+			[DETONATE_LASERBEAM] = HDR_HIT_BEAM, [DETONATE_TORPEDO] = HDR_HIT_TORPEDO };
 #endif
 	int i;
 	struct snis_entity *o;
@@ -8260,7 +8259,7 @@ static void do_whatever_detonate_does(uint32_t id, double x, double y, double z,
 	add_shield_effect(o, radius, &orientation);
 #ifndef USE_GLES
 	if (o->type != OBJTYPE_WARPGATE)
-		hdr_shield_struck(o->entity, &v, power[hit_by <= DETONATE_TORPEDO ? hit_by : 0], shield / 255.0f,
+		hdr_shield_struck(o->entity, &v, kind[hit_by <= DETONATE_TORPEDO ? hit_by : 0], shield / 255.0f,
 					o->type == OBJTYPE_STARBASE);
 #endif
 }

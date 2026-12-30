@@ -60,6 +60,12 @@
 #define FLICKER_BELOW 0.4f
 #define FLICKER_HZ 14.0f
 
+/* A shield weaker than this is as good as down, as the game tells the crew: what hits the ship hits its
+ * hull. */
+#define DOWN 0.06f
+#define HULL_HIT_LIFE 3.0	/* seconds, by when the last spark is out */
+#define BEAM_WAITS 0.2		/* and that a beam's hit waits for the beam to say where it is */
+
 #define HUG 1.0f
 #define MARGIN 0.03f		/* of the ship's radius */
 #define FACETS 180		/* about how many */
@@ -91,8 +97,9 @@ static struct shell {
 	const struct mesh_slide *slide;		/* or this in its place */
 	struct shield_fit how;
 	enum { UNFITTED, FITTED, HOPELESS } state;
-	union vec3 *hull;			/* three corners to a triangle, until it is */
-	int nhull;
+	union vec3 *hull;			/* three corners to a triangle */
+	int nhull;				/* triangles, the jets with them, */
+	int nship;				/* and the ship's own, which are first */
 	struct shield_form form;
 	struct mesh *mesh;
 } shell[MAX_SHELLS];
@@ -106,14 +113,24 @@ static struct struck {
 	int nstrikes;
 	struct strike {
 		union vec3 way;			/* from the ship to the hit, as the ship lies */
-		float power;
+		enum hdr_hit_kind kind;
 		double when;
+		int placed;			/* whether these, on the bare hull, are known */
+		union vec3 at, normal;
 	} strike[HDR_SHIELD_MAX_HITS];
 	struct hdr_shield look;
+	/* Where it is in the frame being made, if it is. */
+	const struct shell *shell;
+	union vec3 pos;
+	union quat orientation;
+	float scale;
 } struck[MAX_STRUCK];
 static pthread_mutex_t struck_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static double now;
+
+/* How far each lights a shield, 0 to 1. */
+static const float power_of[] = { [HDR_HIT_BOLT] = 0.25f, [HDR_HIT_BEAM] = 0.5f, [HDR_HIT_TORPEDO] = 1.0f };
 
 static double clock_now(void)
 {
@@ -123,8 +140,8 @@ static double clock_now(void)
 	return (double) t.tv_sec + 1e-9 * (double) t.tv_nsec;
 }
 
-void hdr_shield_struck(const struct entity *e, const union vec3 *way, float power, float strength,
-			int is_station)
+void hdr_shield_struck(const struct entity *e, const union vec3 *way, enum hdr_hit_kind kind,
+			float strength, int is_station)
 {
 	struct struck *s = NULL;
 	struct strike *k;
@@ -163,7 +180,8 @@ void hdr_shield_struck(const struct entity *e, const union vec3 *way, float powe
 	quat_inverse(&back, &e->orientation);
 	quat_rot_vec(&k->way, way, &back);
 	vec3_normalize_self(&k->way);
-	k->power = power;
+	k->kind = kind;
+	k->placed = 0;
 	k->when = t;
 	pthread_mutex_unlock(&struck_lock);
 }
@@ -185,6 +203,7 @@ void hdr_shields_begin(void)
 		}
 		if (s->nstrikes == 0)
 			s->e = NULL;
+		s->shell = NULL;
 	}
 	pthread_mutex_unlock(&struck_lock);
 }
@@ -288,8 +307,6 @@ static void fit_some(void)
 	pthread_mutex_lock(&fit_lock);
 	if (to_fit && fit_done) {
 		to_fit->state = to_fit->mesh ? FITTED : HOPELESS;
-		free(to_fit->hull);
-		to_fit->hull = NULL;
 		to_fit = NULL;
 		fit_done = 0;
 	}
@@ -326,6 +343,7 @@ static void gather_hull(struct shell *s, unsigned int race)
 	p = malloc(sizeof(*p) * 3 * (n + nports * PLUME_SIDES));
 	s->hull = p;
 	s->nhull = n + nports * PLUME_SIDES;
+	s->nship = n;
 	if (!p)
 		return;
 	for (i = 0; i < n; i++)
@@ -530,11 +548,17 @@ int hdr_shield_dress(struct hdr_drawable *drawn, const struct hdr_drawable *d, c
 			number = i;
 		}
 	pthread_mutex_unlock(&struck_lock);
-	if (!l || copy.strength <= 0.0f)
+	if (!l)
 		return 0;
 	fit_some();
 	s = shell_for(d, e->high_poly, copy.is_station, copy.is_station ? 0 : hdr_model_race(e->high_poly));
 	if (!s)
+		return 0;
+	struck[number].shell = s;	/* as with look */
+	struck[number].pos = d->pos;
+	struck[number].orientation = d->orientation;
+	struck[number].scale = d->scale;
+	if (copy.strength < DOWN)
 		return 0;
 
 	lit.shell = s;
@@ -572,7 +596,7 @@ int hdr_shield_dress(struct hdr_drawable *drawn, const struct hdr_drawable *d, c
 		vec3_mul(&inward, &copy.strike[i].way, -1.0f);
 		panel = shield_form_strike(&s->form, &from, &inward, &at);
 		if (panel >= 0)
-			add_hit(&lit, panel, &at, copy.strike[i].power, age);
+			add_hit(&lit, panel, &at, power_of[copy.strike[i].kind], age);
 		newest = fminf(newest, age);
 	}
 	l->rest = REST * fminf(1.0f, fmaxf(0.0f, (HIT_LIFE - newest) / LEAVING));
@@ -591,4 +615,152 @@ int hdr_shield_dress(struct hdr_drawable *drawn, const struct hdr_drawable *d, c
 	drawn->no_cast_shadow = 1;
 	drawn->shield = l;
 	return 1;
+}
+
+/* Where a line from from in the unit direction dir first meets a hull, as far on as this at the most, and
+ * the unit normal there, toward from; all in the ship's own space.  0 if it does not. */
+static int strike_hull(const struct shell *s, const union vec3 *from, const union vec3 *dir, float most,
+			float *far, union vec3 *normal)
+{
+	int i, found = 0;
+
+	for (i = 0; s->hull && i < s->nship; i++) {	/* Moller and Trumbore */
+		const union vec3 *c = &s->hull[3 * i];
+		union vec3 ab, ac, p, q, to;
+		float det, u, v, t;
+
+		vec3_sub(&ab, &c[1], &c[0]);
+		vec3_sub(&ac, &c[2], &c[0]);
+		vec3_cross(&p, dir, &ac);
+		det = vec3_dot(&ab, &p);
+		if (fabsf(det) < 1.0e-9f)
+			continue;
+		vec3_sub(&to, from, &c[0]);
+		u = vec3_dot(&to, &p) / det;
+		if (u < 0.0f || u > 1.0f)
+			continue;
+		vec3_cross(&q, &to, &ab);
+		v = vec3_dot(dir, &q) / det;
+		if (v < 0.0f || u + v > 1.0f)
+			continue;
+		t = vec3_dot(&ac, &q) / det;
+		if (t < 0.0f || t > most)
+			continue;
+		most = t;
+		found = 1;
+		vec3_cross(normal, &ab, &ac);
+	}
+	if (!found)
+		return 0;
+	*far = most;
+	vec3_normalize_self(normal);
+	if (vec3_dot(normal, dir) > 0.0f)
+		vec3_mul_self(normal, -1.0f);
+	return 1;
+}
+
+float hdr_shield_beam_reach(const union vec3 *from, const union vec3 *dir, float length)
+{
+	union vec3 end;
+	int i, j;
+
+	vec3_mul(&end, dir, length);
+	vec3_add_self(&end, from);
+	pthread_mutex_lock(&struck_lock);
+	for (i = 0; i < MAX_STRUCK; i++) {
+		struct struck *s = &struck[i];
+		union vec3 start, way, at, normal;
+		union quat back;
+		float radius, far;
+
+		if (!s->e || !s->shell)
+			continue;
+		radius = s->shell->mesh->radius * s->scale;
+		if (vec3_dist(&s->pos, &end) > 0.5f * radius + 8.0f || vec3_dist(&s->pos, from) < radius)
+			continue;
+		quat_inverse(&back, &s->orientation);
+		vec3_sub(&start, from, &s->pos);
+		quat_rot_vec_self(&start, &back);
+		vec3_mul_self(&start, 1.0f / s->scale);
+		quat_rot_vec(&way, dir, &back);
+		if (s->strength >= DOWN) {
+			if (shield_form_strike(&s->shell->form, &start, &way, &at) >= 0)
+				length = fminf(length, vec3_dist(&start, &at) * s->scale);
+			break;
+		}
+		if (!strike_hull(s->shell, &start, &way, 1.2f * length / s->scale, &far, &normal))
+			break;
+		length = far * s->scale;
+		for (j = 0; j < s->nstrikes; j++) {	/* its sparks fly from where it ends */
+			struct strike *k = &s->strike[j];
+
+			if (k->kind != HDR_HIT_BEAM || k->placed || vec3_dot(&k->way, &way) > -0.9f)
+				continue;
+			k->placed = 1;
+			k->normal = normal;
+			vec3_mul(&k->at, &way, far);
+			vec3_add_self(&k->at, &start);
+		}
+		break;
+	}
+	pthread_mutex_unlock(&struck_lock);
+	return length;
+}
+
+/* Where a hit is on the hull: straight in from its way, or if that goes through a gap, somewhere on the
+ * hull from there. */
+static void place_strike(const struct shell *s, struct strike *k)
+{
+	float out = 2.0f * s->mesh->radius, far;
+	union vec3 from, dir, aim;
+	int i;
+
+	vec3_mul(&from, &k->way, out);
+	vec3_mul(&dir, &k->way, -1.0f);
+	for (i = 0; i < 4; i++) {
+		if (strike_hull(s, &from, &dir, 2.0f * out, &far, &k->normal)) {
+			vec3_mul(&k->at, &dir, far);
+			vec3_add_self(&k->at, &from);
+			k->placed = 1;
+			return;
+		}
+		aim = s->hull[3 * (int) (hash((int) fmod(k->when * 1000.0, 1.0e9), i) * (s->nship - 1))];
+		vec3_sub(&dir, &aim, &from);
+		vec3_normalize_self(&dir);
+	}
+	k->placed = -1;		/* nowhere */
+}
+
+int hdr_shields_bare_hits(struct hdr_bare_hit *hit, int max)
+{
+	int i, j, n = 0;
+
+	pthread_mutex_lock(&struck_lock);
+	for (i = 0; i < MAX_STRUCK; i++) {
+		struct struck *s = &struck[i];
+
+		if (!s->e || !s->shell || !s->shell->hull || s->shell->nship < 1 || s->strength >= DOWN)
+			continue;
+		for (j = 0; j < s->nstrikes && n < max; j++) {
+			struct strike *k = &s->strike[j];
+			double age = now - k->when;
+
+			if (age < 0.0 || age > HULL_HIT_LIFE)
+				continue;
+			if (!k->placed && (k->kind != HDR_HIT_BEAM || age > BEAM_WAITS))
+				place_strike(s->shell, k);
+			if (k->placed <= 0)
+				continue;
+			hit[n].kind = k->kind;
+			hit[n].age = (float) age;
+			hit[n].seed = (unsigned int) fmod(k->when * 1000.0, 1.0e9);
+			quat_rot_vec(&hit[n].normal, &k->normal, &s->orientation);
+			quat_rot_vec(&hit[n].at, &k->at, &s->orientation);
+			vec3_mul_self(&hit[n].at, s->scale);
+			vec3_add_self(&hit[n].at, &s->pos);
+			n++;
+		}
+	}
+	pthread_mutex_unlock(&struck_lock);
+	return n;
 }

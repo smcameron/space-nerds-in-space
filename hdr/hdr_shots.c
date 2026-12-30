@@ -44,6 +44,7 @@
 #include "hdr_beam_ribbon.h"
 #include "hdr_weapon_look.h"
 #include "hdr_shots.h"
+#include "hdr_shields.h"
 
 #define MAX_SHOTS 64
 
@@ -79,7 +80,7 @@
 #define BEAM_LIGHT_GAIN 0.3f
 #define BEAM_SMOOTH 3.0f
 #define BEAM_SAMPLE_PIXELS 6.0f
-#define BEAM_FLASH 0.3f
+#define BEAM_FLASH 0.12f	/* small, or it hides the ship that is hit */
 
 #define MIN_PIXELS 2.0f
 
@@ -97,6 +98,8 @@ static struct shot {
 	float width;			/* of what it would be */
 } shot[MAX_SHOTS];
 static int nshots;
+static int flash_drawable[MAX_SHOTS];	/* which drawables are beams' flashes */
+static int nflashes;
 
 /* A torpedo is a head and a tail.  The game says only where it is, so its way is told by where it was
  * first seen; and its sparks outlast it. */
@@ -137,9 +140,16 @@ void hdr_shots_are(const struct material *bolt, const struct material *beam_stri
 	flash_material = flash;
 }
 
-float hdr_shots_flash_scale(const struct entity *e)
+int hdr_shots_is_flash(const struct entity *e)
 {
-	return e->material_ptr && e->material_ptr == flash_material ? BEAM_FLASH : 1.0f;
+	return e->material_ptr && e->material_ptr == flash_material;
+}
+
+float hdr_shots_flash(int drawable)
+{
+	if (nflashes < MAX_SHOTS)
+		flash_drawable[nflashes++] = drawable;
+	return BEAM_FLASH;
 }
 
 void hdr_shots_begin(void)
@@ -149,6 +159,7 @@ void hdr_shots_begin(void)
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	now = (double) t.tv_sec + 1e-9 * (double) t.tv_nsec;
 	nshots = 0;
+	nflashes = 0;
 }
 
 /* Notes where a torpedo is. */
@@ -486,6 +497,28 @@ static void shape_arcs(int tractor)
 	}
 }
 
+/* Ends a beam where it meets something, and its flash with it. */
+static float end_beam(struct hdr_scene *scene, const struct shot *s)
+{
+	float length = hdr_shield_beam_reach(&s->from, &s->dir, s->length);
+	union vec3 old, end;
+	int i;
+
+	if (length >= s->length)
+		return length;
+	vec3_mul(&old, &s->dir, s->length);
+	vec3_add_self(&old, &s->from);
+	vec3_mul(&end, &s->dir, length);
+	vec3_add_self(&end, &s->from);
+	for (i = 0; i < nflashes; i++) {
+		struct hdr_drawable *d = &scene->drawable[flash_drawable[i]];
+
+		if (d->material == flash_material && vec3_dist(&d->pos, &old) < 10.0f)
+			d->pos = end;
+	}
+	return length;
+}
+
 static void add_beam(struct hdr_scene *scene, const struct shot *s, const struct beam_ribbon_view *view,
 			float pixel, int nthings)
 {
@@ -493,6 +526,7 @@ static void add_beam(struct hdr_scene *scene, const struct shot *s, const struct
 	int i, tractor = s->kind == TRACTOR, any = tractor || s->look == &weapon_looks[WEAPON_LOOK_ANY];
 	const float *color = tractor ? blue : s->look->beam_color;
 	float radius = any ? BEAM_CORE_RADIUS : RACE_BEAM_CORE_RADIUS;
+	float length = tractor ? s->length : end_beam(scene, s);
 
 	energy_beam_defaults(&beam, radius);
 	beam.falloff = BEAM_LIGHT_REACH;
@@ -501,12 +535,12 @@ static void add_beam(struct hdr_scene *scene, const struct shot *s, const struct
 	if (any)
 		shape_arcs(tractor);
 	else
-		weapon_look_beam(&beam, s->look, s->length, 1.0f);
+		weapon_look_beam(&beam, s->look, length, 1.0f);
 	beam.angular_sample = BEAM_SAMPLE_PIXELS * pixel;
 	if (!any && s->look->beam.turn > 0.0f)
 		beam.angular_sample *= 0.3f;	/* a wound strand has corners with fewer */
 	beam.emitter = s->from;
-	vec3_mul(&beam.impact, &s->dir, s->length);
+	vec3_mul(&beam.impact, &s->dir, length);
 	vec3_add_self(&beam.impact, &s->from);
 	energy_beam_build(&beam, &scene->camera_pos, scene->time + s->number, curves);
 	for (i = 0; i < nthings; i++) {
