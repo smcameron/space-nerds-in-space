@@ -28204,6 +28204,11 @@ static int load_static_textures(void)
 	city_material.city.texture_id = load_texture("textures/cities-diffuse-map.png", 1);
 	city_material.city.emit_texture_id = load_texture("textures/cities-emittance-map.png", 1);
 
+#ifndef USE_GLES
+	if (use_hdr)
+		hdr_renderer_prepare();
+#endif
+
 	static_textures_loaded = 1;
 	update_splash_progress(65);
 

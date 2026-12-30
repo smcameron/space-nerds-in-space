@@ -4574,17 +4574,11 @@ static void free_mesh(void *mesh)
 	free(g);
 }
 
-int hdr_renderer_draw(const struct hdr_scene *s, const struct hdr_target *target)
+/* Compile the shaders and work out the tables, the first time.  Returns whether it can draw. */
+static int get_ready(void)
 {
 	static int state;	/* 0 not tried, 1 ready, -1 cannot */
-	struct gl_state saved;
-	int rc = -1;
 
-	if (state < 0 || target->width < 1 || target->height < 1)
-		return -1;
-	save_state(&saved);
-	glDisable(GL_FRAMEBUFFER_SRGB);
-	glDisable(GL_MULTISAMPLE);
 	if (state == 0) {
 		state = -1;
 		mesh_gl_info_free_hdr = free_mesh;
@@ -4593,7 +4587,29 @@ int hdr_renderer_draw(const struct hdr_scene *s, const struct hdr_target *target
 		else if (load_programs() == 0)
 			state = 1;
 	}
-	if (state > 0 && resize(target->width, target->height) == 0) {
+	return state > 0;
+}
+
+void hdr_renderer_prepare(void)
+{
+	struct gl_state saved;
+
+	save_state(&saved);
+	get_ready();
+	restore_state(&saved);
+}
+
+int hdr_renderer_draw(const struct hdr_scene *s, const struct hdr_target *target)
+{
+	struct gl_state saved;
+	int rc = -1;
+
+	if (target->width < 1 || target->height < 1)
+		return -1;
+	save_state(&saved);
+	glDisable(GL_FRAMEBUFFER_SRGB);
+	glDisable(GL_MULTISAMPLE);
+	if (get_ready() && resize(target->width, target->height) == 0) {
 		begin_frame(s);
 		draw_scene(s);
 		end_frame(target);

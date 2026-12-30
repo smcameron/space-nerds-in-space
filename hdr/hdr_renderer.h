@@ -35,7 +35,10 @@ struct hdr_target {
 	int x, y, width, height;
 };
 
-/* Draws the scene.  The first call loads the shaders, which takes some seconds.  Returns 0, or -1,
+/* Loads the shaders, which takes some seconds: better done while the game is starting. */
+void hdr_renderer_prepare(void);
+
+/* Draws the scene, having loaded the shaders if nothing has yet.  Returns 0, or -1,
  * having said why once, if this machine cannot do it, with nothing drawn.  The GL state is left
  * as it was, but for what is bound to the texture units. */
 int hdr_renderer_draw(const struct hdr_scene *s, const struct hdr_target *target);
