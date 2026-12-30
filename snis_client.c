@@ -131,6 +131,10 @@
 #include "star_light.h"
 #include "matrix.h"
 #include "graph_dev.h"
+#ifndef USE_GLES
+#include "hdr/hdr_entities.h"
+#include "hdr/hdr_renderer.h"
+#endif
 #include "black_hole_lens.h"
 #include "workqueue.h"
 #include "ship_death_fireball.h"
@@ -741,6 +745,7 @@ static struct mesh *spherical_cow;
 static int planetary_lightning = 1; /* tweakable */
 static struct mesh *planetary_lightning_mesh[NLIGHTNINGS] = { 0 };
 static struct entity *sun_entity = NULL;
+static int use_hdr = 0; /* tweakable: draw the main view with the HDR renderer */
 static int lens_flare_enabled = 1; /* tweakable */
 static float lens_flare_intensity = 0.15; /* tweakable */
 static float low_poly_threshold = 200.0; /* tweakable */
@@ -12001,7 +12006,7 @@ static void show_lens_flare(struct snis_entity *o, union vec3 *camera_pos, union
 	int i;
 	float facing_sun;
 
-	if (!lens_flare_enabled)
+	if (!lens_flare_enabled || use_hdr) /* the HDR renderer has a glare of its own */
 		return;
 
 	if (o->shading_planet)
@@ -12186,6 +12191,14 @@ static void maybe_rebuild_star_field(void)
 }
 #endif
 
+/* Which renderer draws ecx: graph_dev, or the HDR one. */
+static void choose_main_view_renderer(void)
+{
+#ifndef USE_GLES
+	entity_context_set_scene_renderer(ecx, use_hdr ? hdr_render_entities : NULL);
+#endif
+}
+
 static void show_weapons_camera_view(void)
 {
 	const float min_angle_of_view = 5.0 * M_PI / 180.0;
@@ -12282,6 +12295,7 @@ static void show_weapons_camera_view(void)
 #endif
 
 	update_black_hole_lenses(&cam_pos, &adjusted_cam_orientation, angle_of_view);
+	choose_main_view_renderer();
 	render_skybox(ecx);
 
 	pthread_mutex_lock(&universe_mutex);
@@ -12777,6 +12791,7 @@ static void show_mainscreen(void)
 #endif
 
 	update_black_hole_lenses(&cam_pos, &camera_orientation, angle_of_view);
+	choose_main_view_renderer();
 	render_skybox(ecx);
 
 	pthread_mutex_lock(&universe_mutex);
@@ -23010,6 +23025,8 @@ static struct tweakable_var_descriptor client_tweak[] = {
 		&planets_shade_other_objects, 'i', 0.0, 0.0, 0.0, 0, 1, 1, 0 },
 	{ "STAR_RADIUS", "WORLD UNIT RADIUS OF THE SUN FOR PLANET SHADOW CALCULATIONS",
 		&star_radius, 'f', 1.0, 100000.0, 2812.5, 0, 0, 0, 0 },
+	{ "HDR", "0 OR 1 TO DRAW THE MAIN VIEW AS USUAL OR WITH THE HDR RENDERER",
+		&use_hdr, 'i', 0.0, 0.0, 0.0, 0, 1, 0, 0 },
 	{ "SUN_STYLE", "0 OR 1 TO DRAW THE STAR AS A TEXTURE OR WITH THE SUN SHADER",
 		&sun_style, 'i', 0.0, 0.0, 0.0, 0, 1, 1, 0 },
 	{ "STAR_TEMPERATURE", "1900 TO 40000 KELVIN - BLACKBODY COLOUR OF THE STAR AND ITS LIGHT",
@@ -27256,6 +27273,9 @@ static void maybe_reload_shaders(void)
 	if (reload_shaders) {
 		print_demon_console_msg("Reloading shaders\n");
 		graph_dev_reload_all_shaders();
+#ifndef USE_GLES
+		hdr_renderer_reload_shaders();
+#endif
 		reload_shaders = 0;
 	}
 	PROFILE_ZONE_END();
@@ -28668,6 +28688,7 @@ static void usage(void)
 			"                   [ --solarsystem solarsystem ] --nolobby --serverhost serverhost \\\n"
 			"                   --serverport serverport --starship starshipname --pw password\n");
 	fprintf(stderr, "       snis_client --acknowledgments\n");
+	fprintf(stderr, "       --hdr draws the main view with the HDR renderer.\n");
 	fprintf(stderr, "       Example: ./snis_client --lobbyhost localhost --starship Enterprise --pw tribbles\n");
 	fprintf(stderr, "Note: serverhost and serverport are mutually exclusive with lobbyhost\n");
 	fprintf(stderr, "      if --nolobby is used, then you must use the --starship, --pw,\n");
@@ -29988,6 +30009,7 @@ static void acknowledgments(void)
 #define AUTO_DOWNLOAD_ASSETS 1002
 #define OPT_WLED 1003
 #define OPT_WLED_HOST 1004
+#define OPT_HDR 1005
 static struct option long_options[] = {
 	{ "allroles", no_argument, NULL, 'A' },
 	{ "acknowledgments", no_argument, NULL, OPT_ACKNOWLEDGMENTS },
@@ -30020,6 +30042,7 @@ static struct option long_options[] = {
 	{ "no-textures", no_argument, NULL, 'T' },
 	{ "no-splash-screen", no_argument, NULL, 'x' },
 	{ "no-launcher", no_argument, NULL, NO_LAUNCHER },
+	{ "hdr", no_argument, NULL, OPT_HDR },
 	{ "NAT-ghetto-mode", no_argument, NULL, 'g' },
 	{ "auto-download-assets", no_argument, NULL, AUTO_DOWNLOAD_ASSETS },
 	{ 0, 0, 0, 0 },
@@ -30062,6 +30085,9 @@ static void process_options(int argc, char *argv[])
 			printf("%s\n", BUILD_INFO_STRING3);
 			printf("%s\n", BUILD_INFO_STRING5);
 			exit(0);
+			break;
+		case OPT_HDR:
+			use_hdr = 1;
 			break;
 		case 'q':
 			quickstartmode = 1;
