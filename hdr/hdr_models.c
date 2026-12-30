@@ -18,6 +18,7 @@
 	Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 #include <limits.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -226,46 +227,99 @@ static void finish(struct hdr_model *h)
 	h->state = READY;
 }
 
-/* Loads its next file.  Returns whether there was one. */
-static int load_step(struct hdr_model *h)
-{
+/* What the thread that reads files, as that can take longer than a frame, is to read next, and what
+ * it has read.  Whose turn it is with it is all that the lock is for. */
+static struct errand {
+	enum { IDLE, ASKED, DONE } state;
+	struct hdr_model *for_model;
+	const struct map *map;		/* or NULL, for the mesh */
 	char path[PATH_MAX + 32];
+	struct mesh_slide *slide;
 	float radius;
+	struct hdr_ktx2_file file;
+} errand;
+static pthread_mutex_t errand_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t errand_asked = PTHREAD_COND_INITIALIZER;
+
+static void *run_errands(__attribute__((unused)) void *unused)
+{
+	pthread_mutex_lock(&errand_lock);
+	for (;;) {
+		while (errand.state != ASKED)
+			pthread_cond_wait(&errand_asked, &errand_lock);
+		pthread_mutex_unlock(&errand_lock);
+		if (errand.map)
+			hdr_ktx2_read(&errand.file, errand.path);
+		else
+			errand.slide = mesh_slide_read(errand.path, &errand.radius);
+		pthread_mutex_lock(&errand_lock);
+		errand.state = DONE;
+	}
+	return NULL;
+}
+
+/* Sends for the model's next file. */
+static void ask(struct hdr_model *h)
+{
+	static int started;
+	pthread_t thread;
 
 	if (h->step == 0) {
-		h->step = 1;
-		snprintf(path, sizeof(path), "%s.slide", h->prefix);
-		h->slide = mesh_slide_read(path, &radius);
-		if (!h->slide) {
-			h->state = FAILED;
-			return 1;
-		}
-		h->stand_in.geometry_mode = MESH_GEOMETRY_TRIANGLES;
-		h->stand_in.radius = radius;
-		return 1;
+		errand.map = NULL;
+		snprintf(errand.path, sizeof(errand.path), "%s.slide", h->prefix);
+	} else {
+		errand.map = &maps[h->step - 1];
+		snprintf(errand.path, sizeof(errand.path), "%s-%s.ktx2", h->prefix, errand.map->name);
 	}
-	while (h->step <= NMAPS) {
-		const struct map *m = &maps[h->step++ - 1];
-		unsigned int id;
-		int missing;
+	errand.for_model = h;
+	h->step++;
+	if (!started && pthread_create(&thread, NULL, run_errands, NULL) != 0) {
+		fprintf(stderr, "hdr_models: cannot start a thread to read files\n");
+		h->state = FAILED;
+		return;
+	}
+	started = 1;
+	errand.state = ASKED;
+	pthread_cond_signal(&errand_asked);
+}
 
-		snprintf(path, sizeof(path), "%s-%s.ktx2", h->prefix, m->name);
-		id = hdr_ktx2_load(path, m->srgb, &missing);
-		memcpy((char *) &h->surface + m->where, &id, sizeof(id));
-		if (!missing)
-			return 1;
+/* Takes in what was sent for. */
+static void receive(void)
+{
+	struct hdr_model *h = errand.for_model;
+	unsigned int id;
+
+	errand.state = IDLE;
+	if (errand.map) {
+		id = hdr_ktx2_upload(&errand.file, errand.map->srgb, errand.path);
+		memcpy((char *) &h->surface + errand.map->where, &id, sizeof(id));
+		return;
 	}
-	finish(h);
-	return 0;
+	h->slide = errand.slide;
+	if (!h->slide) {
+		h->state = FAILED;
+		return;
+	}
+	h->stand_in.geometry_mode = MESH_GEOMETRY_TRIANGLES;
+	h->stand_in.radius = errand.radius;
 }
 
 void hdr_models_load_some(void)
 {
 	int i;
 
-	for (i = 0; i < nmodels; i++)
-		if (model[i].state == LOADING && load_step(&model[i]))
-			return;
+	pthread_mutex_lock(&errand_lock);
+	if (errand.state == DONE)
+		receive();
+	for (i = 0; i < nmodels && errand.state == IDLE; i++) {
+		if (model[i].state != LOADING)
+			continue;
+		if (model[i].step <= NMAPS)
+			ask(&model[i]);
+		else
+			finish(&model[i]);
+	}
+	pthread_mutex_unlock(&errand_lock);
 }
 
 void hdr_model_dress(struct hdr_drawable *d)

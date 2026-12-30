@@ -44,8 +44,8 @@ struct thrust_attachment_point;
  * destroyer-glass.obj, if there is one, is its windows' panes, and -glass.txt what they are like:
  * what each lets through of red, green and blue, and the albedo of the film on them.
  *
- * One is loaded once it is first to be drawn, a file a frame, and until then the game's own is
- * drawn. */
+ * One is loaded once it is first to be drawn, by a thread that reads its files, and until then the
+ * game's own is drawn. */
 
 /* Read the list; no file is no list.  Call it before the models are read. */
 void hdr_models_read_list(const char *asset_dir);

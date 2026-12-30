@@ -20,6 +20,9 @@
 #ifndef HDR_KTX2_H__
 #define HDR_KTX2_H__
 
+#include <stddef.h>
+#include <stdint.h>
+
 /* A KTX2 cubemap of linear light into a GL cubemap: half floats, as StarCanopy writes its skies,
  * whose mipmaps are made here, or BC6H blocks with the mipmaps in the file.  Anything else is
  * refused with a message rather than guessed at.  Returns the texture, or 0. */
@@ -34,7 +37,16 @@ int hdr_ktx2_load_face(unsigned int face, const char *path, int srgb);
 /* A 2-D KTX2 file of BC4, BC5 or BC7 blocks with all its mipmaps, rows bottom first, as
  * compress_maps writes them, as a texture that repeats; or 0.  Files with the same contents share
  * one texture, as many ships have the same tiles of bare paint and worn metal: never delete one.
- * Sets *missing to whether there is no such file, which is not an error. */
-unsigned int hdr_ktx2_load(const char *path, int srgb, int *missing);
+ *
+ * In two halves, as reading one can take longer than a frame: hdr_ktx2_read() may be called from any
+ * thread, and leaves data NULL if there is no such file, which is not an error; and
+ * hdr_ktx2_upload(), of the thread that draws, frees what was read.  path is only named in errors. */
+struct hdr_ktx2_file {
+	unsigned char *data;
+	size_t size;
+	uint64_t hash;
+};
+void hdr_ktx2_read(struct hdr_ktx2_file *file, const char *path);
+unsigned int hdr_ktx2_upload(struct hdr_ktx2_file *file, int srgb, const char *path);
 
 #endif

@@ -208,13 +208,12 @@ static struct {
 } shared[MAX_SHARED];
 static int nshared;
 
-static unsigned char *read_file(const char *path, size_t *size, int *missing)
+static unsigned char *read_file(const char *path, size_t *size)
 {
 	unsigned char *data = NULL;
 	FILE *f = fopen(path, "rb");
 	long n;
 
-	*missing = f == NULL;
 	if (!f)
 		return NULL;
 	n = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : 0;
@@ -286,18 +285,24 @@ static int upload_2d(const unsigned char *data, size_t size, int srgb)
 	return glGetError() == GL_NO_ERROR ? (int) levels : 0;
 }
 
-unsigned int hdr_ktx2_load(const char *path, int srgb, int *missing)
+void hdr_ktx2_read(struct hdr_ktx2_file *file, const char *path)
 {
-	unsigned char *data;
-	size_t size = 0;
-	uint64_t hash;
+	file->size = 0;
+	file->data = read_file(path, &file->size);
+	file->hash = file->data ? hash_of(file->data, file->size) : 0;
+}
+
+unsigned int hdr_ktx2_upload(struct hdr_ktx2_file *file, int srgb, const char *path)
+{
+	unsigned char *data = file->data;
+	size_t size = file->size;
+	uint64_t hash = file->hash;
 	GLuint id;
 	int i;
 
-	data = read_file(path, &size, missing);
+	file->data = NULL;
 	if (!data)
 		return 0;
-	hash = hash_of(data, size);
 	for (i = 0; i < nshared; i++) {
 		if (shared[i].hash == hash && shared[i].size == size && shared[i].srgb == srgb) {
 			free(data);
