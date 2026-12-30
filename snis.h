@@ -994,6 +994,7 @@ struct missile_data {
 	uint8_t crew; /* that ship's faction, or NO_CREW */
 	struct entity *thrust_entity[2]; /* one for exhaust jet, one for exhaust flare */
 	struct shot_launch launch;
+	float opened; /* client side: how far it has opened to go off, 0 to 1 */
 #ifdef SNIS_SERVER_DATA
 	uint8_t targeted_system;
 #endif

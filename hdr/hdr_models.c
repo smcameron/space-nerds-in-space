@@ -46,6 +46,8 @@
 #include "mesh_slide_file.h"
 #include "hdr_bent_mesh.h"
 #include "hdr_monster.h"
+#include "hdr_parts.h"
+#include "hdr_shields.h"
 #include "hdr_models.h"
 
 #define MAX_MODELS 256
@@ -64,6 +66,12 @@ static struct hdr_model {
 	float jet_wide;
 	struct thrust_attachment_point *ports;
 	struct hdr_guns guns;
+	int nparts;			/* that move */
+	struct moving {
+		struct hdr_part part;
+		struct mesh_slide *slide;
+		struct mesh stand_in;
+	} *moving;
 	char rock;			/* the kind of rock it is, or 0 */
 	char monster;			/* the kind of rock its hide is like, for the space monster, or 0 */
 	struct hdr_bent_mesh *bent;	/* its mesh */
@@ -439,7 +447,8 @@ static void finish(struct hdr_model *h)
 static struct errand {
 	enum { IDLE, ASKED, DONE } state;
 	struct hdr_model *for_model;
-	const struct map *map;		/* or NULL, for the mesh */
+	const struct map *map;		/* or NULL, for a mesh */
+	int part;			/* the moving part whose mesh it is, or -1 for the model's */
 	char path[PATH_MAX + 32];
 	struct mesh_slide *slide;
 	struct hdr_bent_mesh *bent;
@@ -468,16 +477,41 @@ static void *run_errands(__attribute__((unused)) void *unused)
 	return NULL;
 }
 
+/* What moves on it, if its mesh is divided by that. */
+static void read_parts(struct hdr_model *h)
+{
+	struct hdr_part part[HDR_MAX_PARTS];
+	char path[PATH_MAX + 32];
+	int i, n;
+
+	if (h->part[0] || h->monster)
+		return;
+	snprintf(path, sizeof(path), "%s-parts.txt", h->prefix);
+	n = hdr_parts_read(part, path);
+	h->moving = n ? calloc(n, sizeof(*h->moving)) : NULL;
+	if (!h->moving)
+		return;
+	h->nparts = n;
+	for (i = 0; i < n; i++)
+		h->moving[i].part = part[i];
+}
+
 /* Sends for the model's next file. */
 static void ask(struct hdr_model *h)
 {
 	static int started;
 	pthread_t thread;
 
+	errand.map = NULL;
+	errand.part = -1;
 	if (h->step == 0) {
-		errand.map = NULL;
+		read_parts(h);
 		snprintf(errand.path, sizeof(errand.path), "%s%s.%s", h->prefix, h->part,
 				h->monster ? "bent" : "slide");
+	} else if (h->step > NMAPS) {
+		errand.part = h->step - NMAPS - 1;
+		snprintf(errand.path, sizeof(errand.path), "%s-%s.slide", h->prefix,
+				h->moving[errand.part].part.name);
 	} else {
 		errand.map = &maps[h->step - 1];
 		snprintf(errand.path, sizeof(errand.path), "%s-%s.ktx2", h->prefix, errand.map->name);
@@ -506,6 +540,14 @@ static void receive(void)
 		memcpy((char *) &h->surface + errand.map->where, &id, sizeof(id));
 		return;
 	}
+	if (errand.part >= 0) {		/* without its mesh it is not drawn */
+		struct moving *m = &h->moving[errand.part];
+
+		m->slide = errand.slide;
+		m->stand_in.geometry_mode = MESH_GEOMETRY_TRIANGLES;
+		m->stand_in.radius = errand.radius;
+		return;
+	}
 	h->slide = h->monster ? NULL : errand.slide;
 	h->bent = h->monster ? errand.bent : NULL;
 	if (!h->slide && !h->bent) {
@@ -528,7 +570,7 @@ void hdr_models_load_some(void)
 		if (model[i].state == LOADING && (!next || model[i].size > next->size))
 			next = &model[i];
 	if (next && errand.state == IDLE) {
-		if (next->step <= NMAPS)
+		if (next->step <= NMAPS + next->nparts)
 			ask(next);
 		else
 			finish(next);
@@ -704,9 +746,16 @@ int hdr_model_glass(struct hdr_drawable *glass, const struct hdr_drawable *d)
 
 static struct hdr_jet *jet;
 static int njets, room_for_jets;
+/* The surfaces, this frame, of moving parts whose light is not their model's. */
+#define MAX_LIT 512
+#define HEAT_AT_END 0.78f	/* a hot part's temperature at its cool end, to that at its root */
+static struct hdr_material lit[MAX_LIT];
+static int nlit;
 static struct ship_gone {
 	double gone, at;	/* how many lives of what comes out have gone by, and when that was */
 	float thrust;			/* the game's thrust_size */
+	float power, throttle;		/* how hard its engines burn, and as its parts have it, which follow */
+	double parts_at;
 } *ship_gone;			/* for each entity that may be a ship */
 static double now;
 
@@ -715,6 +764,7 @@ void hdr_jets_begin(int max_entities)
 	struct timespec t;
 
 	njets = 0;
+	nlit = 0;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	now = (double) t.tv_sec + 1e-9 * (double) t.tv_nsec;
 	if (max_entities <= room_for_jets)
@@ -773,20 +823,24 @@ void hdr_jet_dress(struct hdr_drawable *d, const struct entity_context *cx, cons
 		return;
 	h = lookup(e->parent->high_poly, e->parent->variant);
 	ship = (int) (e->parent - cx->entity_list);
-	if (!h || h->jet == HDR_JET_GAME || ship < 0 || ship >= room_for_jets || e->scale.v.y <= 0.0f)
+	if (!h || ship < 0 || ship >= room_for_jets || e->scale.v.y <= 0.0f)
 		return;
 	if (flare) {
-		hold_flare(d, e->parent, ship_gone[ship].thrust);
+		if (h->jet != HDR_JET_GAME)
+			hold_flare(d, e->parent, ship_gone[ship].thrust);
 		return;
 	}
-	k = &jet_kind[h->jet];
 	thrust = e->scale.v.x / e->scale.v.y;
 	ship_gone[ship].thrust = thrust;
+	ship_gone[ship].power = clampf((thrust - THRUST_LEAST) / (THRUST_MOST - THRUST_LEAST), 0.0f, 1.0f);
+	if (h->jet == HDR_JET_GAME)
+		return;
+	k = &jet_kind[h->jet];
 	j = &jet[njets++];
 	memset(j, 0, sizeof(*j));
 	j->kind = h->jet;
 	j->unit = PLUME_NOZZLE;
-	j->power = clampf((thrust - THRUST_LEAST) / (THRUST_MOST - THRUST_LEAST), 0.0f, 1.0f);
+	j->power = ship_gone[ship].power;
 	j->length = PLUME_LENGTH / PLUME_NOZZLE * k->length *
 			(h->jet == HDR_JET_GLOW ? stretch(GLOW_THRUST) * (1.0f + 0.12f * j->power) :
 				stretch(thrust));
@@ -804,4 +858,141 @@ void hdr_jet_dress(struct hdr_drawable *d, const struct entity_context *cx, cons
 	d->scale = e->scale.v.y;
 	memset(&d->nscale, 0, sizeof(d->nscale));
 	d->no_cast_shadow = 1;
+}
+
+/* What entities are doing, by which their models' parts move, for those that the game has told of. */
+#define MAX_BUSY 64
+#define LAPSES 0.5		/* seconds: how long it takes to be told again */
+static struct busy {
+	const struct entity *e;
+	float work;
+	double work_at, fired_at;
+} busy[MAX_BUSY];
+static pthread_mutex_t busy_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static double clock_now(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (double) t.tv_sec + 1e-9 * (double) t.tv_nsec;
+}
+
+/* This entity's, or the one that has done nothing for longest.  With the lock. */
+static struct busy *busy_with(const struct entity *e)
+{
+	struct busy *oldest = &busy[0];
+	int i;
+
+	for (i = 0; i < MAX_BUSY; i++) {
+		if (busy[i].e == e)
+			return &busy[i];
+		if (fmax(busy[i].work_at, busy[i].fired_at) < fmax(oldest->work_at, oldest->fired_at))
+			oldest = &busy[i];
+	}
+	oldest->e = e;
+	oldest->work = 0.0f;
+	oldest->work_at = oldest->fired_at = -1000.0;
+	return oldest;
+}
+
+void hdr_model_works(const struct entity *e, float work)
+{
+	struct busy *b;
+
+	pthread_mutex_lock(&busy_lock);
+	b = busy_with(e);
+	b->work = work;
+	b->work_at = clock_now();
+	pthread_mutex_unlock(&busy_lock);
+}
+
+void hdr_model_fired(const struct entity *e)
+{
+	pthread_mutex_lock(&busy_lock);
+	busy_with(e)->fired_at = clock_now();
+	pthread_mutex_unlock(&busy_lock);
+}
+
+#define ROUND_SECONDS 12.0	/* a turn of what goes round */
+#define THROTTLE_SECONDS 0.6	/* how slowly paddles follow the engines */
+#define PARTS_SEEN 0.006f	/* radius over distance of a ship whose parts are worth drawing: a few pixels */
+
+static void drive_parts(struct hdr_drive drive[HDR_NDRIVERS], int ship, const struct entity *e)
+{
+	struct ship_gone *g = &ship_gone[ship];
+	int i;
+
+	memset(drive, 0, HDR_NDRIVERS * sizeof(*drive));
+	g->throttle += (g->power - g->throttle) *
+			(1.0f - expf(-(float) (fmin(now - g->parts_at, 5.0) / THROTTLE_SECONDS)));
+	g->parts_at = now;
+	drive[HDR_DRIVE_THROTTLE].at = drive[HDR_DRIVE_HEAT].at = g->throttle;
+	drive[HDR_DRIVE_ROUND].at = (float) (fmod(now, ROUND_SECONDS) / ROUND_SECONDS);
+	drive[HDR_DRIVE_CYCLE].at = 0.5f - 0.5f * cosf(2.0f * (float) M_PI * drive[HDR_DRIVE_ROUND].at);
+	drive[HDR_DRIVE_THROTTLE].shown = drive[HDR_DRIVE_HEAT].shown = 1.0f;
+	drive[HDR_DRIVE_ROUND].shown = drive[HDR_DRIVE_CYCLE].shown = 1.0f;
+	drive[HDR_DRIVE_SHIELD].at = 1.0f;
+	drive[HDR_DRIVE_SHIELD].shown = hdr_shield_excited(e);
+	pthread_mutex_lock(&busy_lock);
+	for (i = 0; i < MAX_BUSY; i++) {
+		if (busy[i].e != e)
+			continue;
+		if (now - busy[i].work_at < LAPSES) {
+			drive[HDR_DRIVE_WORK].at = busy[i].work;
+			drive[HDR_DRIVE_WORK].shown = 1.0f;
+		}
+		drive[HDR_DRIVE_CHARGE] = hdr_parts_charge(fmax(now - busy[i].fired_at, 0.0));
+	}
+	pthread_mutex_unlock(&busy_lock);
+}
+
+int hdr_model_parts(struct hdr_drawable *parts, int room, const struct hdr_drawable *d,
+			const struct entity_context *cx, const struct entity *e)
+{
+	struct hdr_part part[HDR_MAX_PARTS];
+	struct hdr_part_place place[HDR_MAX_PARTS];
+	struct hdr_drive drive[HDR_NDRIVERS];
+	const struct hdr_model *h;
+	int i, n = 0, ship = (int) (e - cx->entity_list);
+
+	if (!d->slide || ship < 0 || ship >= room_for_jets)
+		return 0;
+	h = lookup(e->high_poly, e->variant);
+	if (!h || !h->nparts || d->pbr != &h->surface ||
+			h->stand_in.radius * d->scale < PARTS_SEEN * sqrtf(vec3_dot(&d->pos, &d->pos)))
+		return 0;
+	for (i = 0; i < h->nparts; i++)
+		part[i] = h->moving[i].part;
+	drive_parts(drive, ship, e);
+	hdr_parts_place(part, h->nparts, drive, place);
+	for (i = 0; i < h->nparts && n < room; i++) {
+		struct hdr_drawable *p = &parts[n];
+		union vec3 at = place[i].shift;
+
+		if (!h->moving[i].slide)
+			continue;
+		*p = *d;
+		p->m = &h->moving[i].stand_in;
+		p->slide = h->moving[i].slide;
+		quat_rot_vec_self(&at, &d->orientation);
+		vec3_mul_self(&at, d->scale);
+		vec3_add(&p->pos, &d->pos, &at);
+		quat_mul(&p->orientation, &d->orientation, &place[i].turn);
+		n++;
+		if ((part[i].kind != HDR_PART_GLOWS && part[i].kind != HDR_PART_HEATS) || nlit >= MAX_LIT)
+			continue;
+		lit[nlit] = h->surface;
+		p->pbr = &lit[nlit];
+		if (part[i].kind == HDR_PART_GLOWS) {
+			lit[nlit].emission *= place[i].light;
+		} else {
+			lit[nlit].heat = place[i].light;
+			lit[nlit].heat_end = HEAT_AT_END * place[i].light;
+			lit[nlit].heat_from = part[i].pivot;
+			vec3_mul(&lit[nlit].heat_along, &part[i].axis, part[i].reach);
+		}
+		nlit++;
+	}
+	return n;
 }

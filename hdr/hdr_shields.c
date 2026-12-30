@@ -26,6 +26,7 @@
 #include <time.h>
 
 #include "quat.h"
+#include "mathutils.h"
 #include "matrix.h"
 #include "vertex.h"
 #include "triangle.h"
@@ -528,6 +529,23 @@ static void move_shell(struct lit *lit)
 		l->idle[i] *= m[i].shown;
 		l->panel[i] *= m[i].shown;
 	}
+}
+
+float hdr_shield_excited(const struct entity *e)
+{
+	float newest = HIT_LIFE;
+	int i, j;
+
+	pthread_mutex_lock(&struck_lock);
+	for (i = 0; i < MAX_STRUCK; i++) {
+		if (struck[i].e != e || struck[i].ship != e->high_poly || struck[i].strength < DOWN)
+			continue;
+		for (j = 0; j < struck[i].nstrikes; j++)
+			newest = fminf(newest, (float) (now - struck[i].strike[j].when) * PACE);
+	}
+	pthread_mutex_unlock(&struck_lock);
+	newest = clampf(1.0f - newest / HIT_LIFE, 0.0f, 1.0f);
+	return newest * newest;
 }
 
 int hdr_shield_dress(struct hdr_drawable *drawn, const struct hdr_drawable *d, const struct entity *e)

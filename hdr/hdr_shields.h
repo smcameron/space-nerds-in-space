@@ -40,6 +40,9 @@ void hdr_shield_struck(const struct entity *e, const union vec3 *way, enum hdr_h
 /* For each frame, first of all. */
 void hdr_shields_begin(void);
 
+/* How excited the shield of the ship E is: 1 when it is struck, and slowly down to 0. */
+float hdr_shield_excited(const struct entity *e);
+
 /* The shell of the ship that D has been made from entity E for, if it has one to be seen; 0 if not. */
 int hdr_shield_dress(struct hdr_drawable *shell, const struct hdr_drawable *d, const struct entity *e);
 

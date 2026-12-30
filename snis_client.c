@@ -1768,8 +1768,12 @@ static int shot_leaves_from(__attribute__((unused)) const struct snis_entity *sh
 #ifndef USE_GLES
 	static const enum hdr_gun_kind gun[] = { HDR_GUN_BEAM, HDR_GUN_TORPEDO, HDR_GUN_MISSILE };
 
-	if (use_hdr && ship->entity && (ship->type == OBJTYPE_BRIDGE || ship->type == OBJTYPE_NPCSHIP))
-		return hdr_model_muzzle(ship->entity, gun[kind], shot, toward, from);
+	if (use_hdr && ship->entity && (ship->type == OBJTYPE_BRIDGE || ship->type == OBJTYPE_NPCSHIP)) {
+		if (hdr_model_muzzle(ship->entity, gun[kind], shot, toward, from)) {
+			hdr_model_fired(ship->entity);
+			return 1;
+		}
+	}
 #endif
 	return 0;
 }
@@ -1817,6 +1821,33 @@ static struct snis_entity *shooter_near(double x, double y, double z, uint8_t sh
 		}
 	}
 	return found;
+}
+
+/* A missile's sensor sees a ship not far ahead, and what opens on it does so, once.  The server does not
+ * say what its target is. */
+static void open_missile(__attribute__((unused)) struct snis_entity *o)
+{
+#ifndef USE_GLES
+	const float sees = 750.0f, open_by = 350.0f;
+	union vec3 ahead = { { 1.0f, 0.0f, 0.0f } };
+	int i;
+
+	if (!use_hdr || !o->entity)
+		return;
+	quat_rot_vec_self(&ahead, &o->orientation);
+	for (i = 0; i <= snis_object_pool_highest_object(pool) && o->tsd.missile.opened < 1.0f; i++) {
+		struct snis_entity *s = &go[i];
+		union vec3 to = { { s->x - o->x, s->y - o->y, s->z - o->z } };
+		float d = vec3_magnitude(&to);
+
+		if (!s->alive || (s->type != OBJTYPE_BRIDGE && s->type != OBJTYPE_NPCSHIP) ||
+			d > sees || vec3_dot(&to, &ahead) < 0.9f * d)
+			continue;
+		o->tsd.missile.opened = fmaxf(o->tsd.missile.opened,
+						clampf((sees - d) / (sees - open_by), 0.0f, 1.0f));
+	}
+	hdr_model_works(o->entity, o->tsd.missile.opened);
+#endif
 }
 
 static int update_torpedo(uint32_t id, uint32_t timestamp, double x, double y, double z, uint32_t ship_id)
@@ -1897,6 +1928,7 @@ static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, d
 		go[i].tsd.missile.crew = crew;
 		shooter = shooter_near(x, y, z, shiptype);
 		go[i].tsd.missile.launch.at = 0.0;
+		go[i].tsd.missile.opened = 0.0f;
 		if (shooter)
 			launch_shot(&go[i].tsd.missile.launch, shooter, SHOT_MISSILE, id, NULL);
 		if (e && nthrust_ports == 2) { /* one for thrust, one for flare */
@@ -4861,6 +4893,7 @@ static void move_objects(void)
 		case OBJTYPE_MISSILE:
 			move_object(timestamp, o, &interpolate_oriented_object);
 			ease_shot_from_gun(o, &o->tsd.missile.launch);
+			open_missile(o);
 			update_shading_planet(o);
 			break;
 		case OBJTYPE_ASTEROID:

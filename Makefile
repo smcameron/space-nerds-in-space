@@ -363,7 +363,7 @@ GLADCFLAGS=-Iextern/glad/include
 # The HDR renderer, which only desktop OpenGL can run
 HDR_OBJS=hdr_entities.o hdr_renderer.o hdr_gl.o hdr_blackbody.o hdr_ktx2.o hdr_planets.o hdr_models.o \
 		hdr_shots.o hdr_beam_ribbon.o hdr_weapon_look.o energy_beam.o \
-		hdr_shields.o hdr_hull_hits.o hdr_sparks.o hdr_guns.o hdr_bent_mesh.o hdr_monster.o hdr_shield_form.o hdr_shield_motion.o hdr_shield_shell.o mesh_slide.o mesh_slide_file.o
+		hdr_shields.o hdr_hull_hits.o hdr_sparks.o hdr_guns.o hdr_parts.o hdr_bent_mesh.o hdr_monster.o hdr_shield_form.o hdr_shield_motion.o hdr_shield_shell.o mesh_slide.o mesh_slide_file.o
 GRAPH_OBJS=glad-gl.o graph_dev_opengl.o ${COMMON_GRAPH_OBJS} opengl_cap.o ${HDR_OBJS}
 else
 GLADCFLAGS=-Iextern/glad-es/include -DUSE_GLES=1
@@ -482,7 +482,7 @@ TESTPROGS=bin/test-matrix bin/test-mathutils bin/test-space-partition \
 		bin/test_nonuniform_random_sampler bin/test_starbase_metadata \
 		bin/test_ssgl_addrs bin/test-scram bin/test_mesh_slide_file bin/test-energy-beam \
 		bin/test_shield_form bin/test_shield_shell bin/test_monster_bend \
-		bin/test_guns
+		bin/test_guns bin/test_parts
 FUZZPROGS=fuzz_obj_parser fuzz_snis_read_ship_types \
 		fuzz_solarsystem_asset_spec_read fuzz_read_thrust_attachments \
 		fuzz_process_manifest fuzz_read_joystick_config \
@@ -1262,6 +1262,9 @@ bin/test_shield_form bin/test_shield_shell: bin/%:	hdr/%.c ${SHIELD_TEST_OBJS} M
 
 bin/test_guns:	hdr/test_guns.c ${OD}/hdr_guns.o ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ $< ${OD}/hdr_guns.o -lm
+
+bin/test_parts:	hdr/test_parts.c ${OD}/hdr_parts.o ${OD}/mathutils.o ${OD}/quat.o ${OD}/matrix.o ${OD}/mtwist.o ${BIN}
+	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ $< ${OD}/hdr_parts.o ${OD}/mathutils.o ${OD}/quat.o ${OD}/matrix.o ${OD}/mtwist.o -lm
 
 bin/test_monster_bend:	hdr/test_monster_bend.c ${OD}/hdr_monster.o ${OD}/mathutils.o ${OD}/quat.o ${OD}/matrix.o ${OD}/mtwist.o ${BIN}
 	$(Q)$(ECHO) '  LINK' $@ && $(CC) ${MYCFLAGS} -o $@ $< ${OD}/hdr_monster.o ${OD}/mathutils.o ${OD}/quat.o ${OD}/matrix.o ${OD}/mtwist.o -lm

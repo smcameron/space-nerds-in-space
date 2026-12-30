@@ -152,6 +152,7 @@ static int is_planets_air(const struct entity *e)
 }
 
 /* That are not made of an entity. */
+#define PARTS_DRAWABLES 1024
 #define EXTRA_DRAWABLES (HDR_SHOTS_MAX_DRAWABLES + HDR_HULL_HITS_MAX_DRAWABLES + HDR_SPARKS_MAX_DRAWABLES)
 
 /* The game's own shield effect, a ball and the glow round it, on something whose shield hdr_shields.c
@@ -267,8 +268,9 @@ int hdr_render_entities(struct entity_context *cx)
 	float nearest_sun = 0.0f, distance;
 	int i, rc, n = cx->nnear_to_far_entity_depth;
 
-	if (3 * n + EXTRA_DRAWABLES > room) {	/* a ship's windows and shield are drawables too */
-		int want = 3 * n + EXTRA_DRAWABLES;
+	/* A ship's windows and shield are drawables too, and so are its moving parts. */
+	if (3 * n + PARTS_DRAWABLES + EXTRA_DRAWABLES > room) {
+		int want = 3 * n + PARTS_DRAWABLES + EXTRA_DRAWABLES;
 		struct hdr_drawable *more = realloc(scene.drawable, want * sizeof(*more));
 
 		if (!more)
@@ -316,6 +318,9 @@ int hdr_render_entities(struct entity_context *cx)
 			scene.ndrawables++;
 		if (hdr_model_glass(&scene.drawable[scene.ndrawables], d))
 			scene.ndrawables++;
+		/* Leave room for this one's shield, and for those to come */
+		scene.ndrawables += hdr_model_parts(&scene.drawable[scene.ndrawables],
+				room - EXTRA_DRAWABLES - 3 * (n - i - 1) - 1 - scene.ndrawables, d, cx, e);
 		if (shielded)
 			scene.drawable[scene.ndrawables++] = shell;
 	}

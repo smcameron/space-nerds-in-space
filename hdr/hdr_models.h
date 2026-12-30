@@ -47,6 +47,9 @@ union vec3;
  * -ext (clear coat and iridescence), and -detail_mask with the tiles it chooses between and
  * -detail.txt with their scale.
  *
+ * destroyer-parts.txt, optional, is what moves on it: hdr_parts.h.  destroyer.slide is then the rest, and
+ * each part has a mesh of its own, destroyer-NAME.slide.
+ *
  * destroyer-glass.obj, if there is one, is its windows' panes, and -glass.txt what they are like:
  * what each lets through of red, green and blue, and the albedo of the film on them.
  *
@@ -132,6 +135,16 @@ int hdr_model_dress(struct hdr_drawable *d, const struct entity *e);
 
 /* Make GLASS the panes of D, once that is dressed.  Returns whether it has any. */
 int hdr_model_glass(struct hdr_drawable *glass, const struct hdr_drawable *d);
+
+/* The moving parts of D, made from E and dressed, each a drawable of its own: how many of them it has put
+ * in PARTS, which has room for ROOM. */
+int hdr_model_parts(struct hdr_drawable *parts, int room, const struct hdr_drawable *d,
+			const struct entity_context *cx, const struct entity *e);
+
+/* What moves its parts, beside its engines and its shield, which are seen to here.  WORK, 0 to 1, is
+ * how far what it is for has gone, and lapses if it is not told again and again; and it has fired. */
+void hdr_model_works(const struct entity *e, float work);
+void hdr_model_fired(const struct entity *e);
 
 /* The jets of the ships of races that have their own: once a frame, how many entities there may be;
  * and then D, made from E, if it is the plume of such a ship. */
