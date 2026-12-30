@@ -431,6 +431,7 @@ static struct hdr_jet *jet;
 static int njets, room_for_jets;
 static struct ship_gone {
 	double gone, at;	/* how many lives of what comes out have gone by, and when that was */
+	float thrust;			/* the game's thrust_size */
 } *ship_gone;			/* for each entity that may be a ship */
 static double now;
 
@@ -461,6 +462,25 @@ static float stretch(float thrust)
 	return SHORT_LEAST + (SHORT_MOST - SHORT_LEAST) * (1.0f - expf(THRUST_LEAST - thrust));
 }
 
+/* The game's engines have a glare as well as a plume, five times as wide at full speed as when they
+ * idle, and then all but the ship's outline is lost in it.  A race's own jet is bright enough to
+ * make its own glare, so near to one the game's is held to FLARE_NEAR of thrust.  Far off, where it
+ * is what there is to see of a ship, it is as the game has it. */
+#define FLARE_NEAR 0.6f
+#define FLARE_WHOLE 0.004f	/* the ship's radius over its distance when it is as the game has it */
+#define FLARE_HELD 0.016f	/* and when it is held */
+
+static void hold_flare(struct hdr_drawable *d, const struct entity *ship, float thrust)
+{
+	float seen, held;
+
+	if (thrust <= FLARE_NEAR || !ship->m)
+		return;
+	seen = ship->m->radius * vec3_cwise_max(&ship->scale) / fmaxf(vec3_magnitude(&d->pos), 1.0f);
+	held = clampf((seen - FLARE_WHOLE) / (FLARE_HELD - FLARE_WHOLE), 0.0f, 1.0f);
+	d->scale *= 1.0f + (FLARE_NEAR / thrust - 1.0f) * held;
+}
+
 void hdr_jet_dress(struct hdr_drawable *d, const struct entity_context *cx, const struct entity *e)
 {
 	const struct jet_kind *k;
@@ -468,16 +488,25 @@ void hdr_jet_dress(struct hdr_drawable *d, const struct entity_context *cx, cons
 	struct ship_gone *g;
 	struct hdr_jet *j;
 	float thrust;
-	int ship;
+	int ship, flare;
 
-	if (!e->parent || !d->material || d->material->type != MATERIAL_EXHAUST_PLUME || njets >= room_for_jets)
+	if (!e->parent || !d->material)
+		return;
+	flare = d->material->type == MATERIAL_TEXTURE_MAPPED_UNLIT &&
+			d->material->billboard_type == MATERIAL_BILLBOARD_TYPE_SPHERICAL;
+	if (!flare && (d->material->type != MATERIAL_EXHAUST_PLUME || njets >= room_for_jets))
 		return;
 	h = lookup(e->parent->m);
 	ship = (int) (e->parent - cx->entity_list);
 	if (!h || h->jet == HDR_JET_GAME || ship < 0 || ship >= room_for_jets || e->scale.v.y <= 0.0f)
 		return;
+	if (flare) {
+		hold_flare(d, e->parent, ship_gone[ship].thrust);
+		return;
+	}
 	k = &jet_kind[h->jet];
 	thrust = e->scale.v.x / e->scale.v.y;
+	ship_gone[ship].thrust = thrust;
 	j = &jet[njets++];
 	memset(j, 0, sizeof(*j));
 	j->kind = h->jet;
