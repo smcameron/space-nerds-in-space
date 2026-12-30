@@ -50,6 +50,7 @@ struct bolt_part {
 	float taper;		/* how much of it each end takes to close */
 	float wander, restrike;	/* how far its middle strays, and seconds between its jumps */
 	float apart, phase, turn;	/* how far off the bolt's line, which way, radians a unit */
+	float spin;		/* radians a second round that line */
 };
 
 /* A beam's strands: 0 is the middle one, the others alike. */

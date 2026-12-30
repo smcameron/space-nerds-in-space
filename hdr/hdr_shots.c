@@ -73,6 +73,8 @@
 
 /* And of a beam. */
 #define BEAM_CORE_RADIUS 0.7f
+#define RACE_BEAM_CORE_RADIUS 0.4f	/* their strands have widths of their own beside it */
+#define RACE_BOLT_SIZE 0.6f		/* across, of what the table says */
 #define BEAM_LIGHT_REACH 60.0f
 #define BEAM_LIGHT_GAIN 0.3f
 #define BEAM_SMOOTH 3.0f
@@ -286,14 +288,14 @@ static void add_streak(struct hdr_scene *scene, const struct beam_ribbon_view *v
 	energy_beam_defaults(&beam, p->radius * width);
 	beam.meander_amplitude = 0.0f;
 	beam.spiral_pitch = p->turn * (head - tail);
-	beam.spin = 0.0f;
+	beam.spin = p->spin;
 	beam.emitter_scale = 0.0f;
 	beam.impact_scale = 0.0f;
 	beam.end_roundness = 1.0f;
 	beam.taper_edge = p->taper * (head - tail);
 	beam.narcs = 1;
-	a->amplitude = p->wander;
-	a->offset_radius = p->apart;
+	a->amplitude = p->wander * width;
+	a->offset_radius = p->apart * width;
 	a->offset_phase = p->phase;
 	a->flicker = 0.0f;
 	a->restrike = p->restrike;
@@ -326,6 +328,7 @@ static void add_bolt(struct hdr_scene *scene, const struct shot *s, const struct
 			int nthings)
 {
 	float first = 0.0f, last = s->length;
+	float width = s->width * (s->look == &weapon_looks[WEAPON_LOOK_ANY] ? 1.0f : RACE_BOLT_SIZE);
 	union vec3 middle;
 	int i;
 
@@ -337,7 +340,7 @@ static void add_bolt(struct hdr_scene *scene, const struct shot *s, const struct
 			continue;
 		first = fmaxf(first, head);
 		last = fminf(last, tail);
-		add_streak(scene, view, p, s->look->bolt_color, &s->from, &s->dir, tail, head, s->width, 1.0f,
+		add_streak(scene, view, p, s->look->bolt_color, &s->from, &s->dir, tail, head, width, 1.0f,
 				s->number);
 	}
 	vec3_mul(&middle, &s->dir, 0.5f * (first + last));
@@ -489,11 +492,12 @@ static void add_beam(struct hdr_scene *scene, const struct shot *s, const struct
 	static const float blue[3] = { 0.12f, 0.45f, 1.0f };
 	int i, tractor = s->kind == TRACTOR, any = tractor || s->look == &weapon_looks[WEAPON_LOOK_ANY];
 	const float *color = tractor ? blue : s->look->beam_color;
+	float radius = any ? BEAM_CORE_RADIUS : RACE_BEAM_CORE_RADIUS;
 
-	energy_beam_defaults(&beam, BEAM_CORE_RADIUS);
+	energy_beam_defaults(&beam, radius);
 	beam.falloff = BEAM_LIGHT_REACH;
 	beam.end_roundness = 1.0f;
-	beam.taper_edge = 3.0f * BEAM_CORE_RADIUS;
+	beam.taper_edge = 3.0f * radius;
 	if (any)
 		shape_arcs(tractor);
 	else

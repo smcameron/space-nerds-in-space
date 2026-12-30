@@ -50,7 +50,7 @@ const struct weapon_look weapon_looks[WEAPON_LOOKS] = {
 				.taper = 0.08f },
 		},
 		.beam = { .strands = 3, .width = { 0.8f, 0.8f }, .brightness = { 1.0f, 1.0f },
-			.sharpness = { 30.0f, 30.0f }, .apart = 1.5f },
+			.sharpness = { 30.0f, 30.0f }, .apart = 0.95f },
 	},
 	[WEAPON_LOOK_SCHAAZBAUT] = {
 		.name = "schaazbaut",
@@ -72,9 +72,9 @@ const struct weapon_look weapon_looks[WEAPON_LOOKS] = {
 		.bolt_color = { 0.04f, 0.85f, 0.70f }, .beam_color = { 0.04f, 0.85f, 0.70f },
 		.bolt = {
 			{ .length = 26.0f, .radius = 0.32f, .core = 11.0f, .glow = 0.8f, .taper = 0.4f,
-				.apart = 0.8f, .turn = 0.45f },
+				.apart = 0.7f, .turn = 0.45f, .spin = 22.0f },
 			{ .length = 26.0f, .radius = 0.32f, .core = 11.0f, .glow = 0.8f, .taper = 0.4f,
-				.apart = 0.8f, .phase = M_PI, .turn = 0.45f },
+				.apart = 0.7f, .phase = M_PI, .turn = 0.45f, .spin = 22.0f },
 		},
 		.beam = { .strands = 3, .width = { 0.5f, 1.0f }, .brightness = { 0.25f, 1.0f },
 			.sharpness = { 12.0f, 25.0f }, .apart = 1.5f, .turn = 0.1f, .spin = -14.0f },
@@ -87,7 +87,7 @@ const struct weapon_look weapon_looks[WEAPON_LOOKS] = {
 			{ .behind = 3.0f, .length = 36.0f, .radius = 0.5f, .core = 5.0f, .glow = 0.6f,
 				.taper = 0.5f },
 		},
-		.beam = { .strands = 1, .width = { 3.2f }, .brightness = { 1.0f }, .sharpness = { 9.0f },
+		.beam = { .strands = 1, .width = { 2.0f }, .brightness = { 1.0f }, .sharpness = { 9.0f },
 			.flow = 60.0f, .swell = 1.5f, .swell_length = 30.0f },
 	},
 };
