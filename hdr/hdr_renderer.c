@@ -2219,12 +2219,21 @@ static void atmosphere_params(const struct hdr_drawable *d, struct atmosphere_pa
 #define MS_STEPS 20
 #define MS_GROUND_ALBEDO 0.3f
 
-struct ms_lut {
-	float key[7];
-	GLuint tex;
-};
-static struct ms_lut ms_lut[8];
-static int nms_lut;
+/* And the air between a point and the sun, which both the shader and the table above need at every
+ * step: for each scatterer the optical depth, in planet radii.  By altitude, closer together near
+ * the ground, and by the sun's angle, from the horizon as it is seen from there to overhead, closer
+ * together near the horizon.  See sun_depth() in pbr_atmosphere.shader. */
+#define DEPTH_LUT_ANGLES 64
+#define DEPTH_LUT_HEIGHTS 32
+
+/* The game's planets each have an atmosphere of their own, and a solar system has dozens. */
+static struct air_tables {
+	struct atmosphere_params air;
+	GLuint ms, depth;
+	unsigned int used;
+} air_tables[32];
+static int nair_tables;
+static unsigned int air_tables_used;
 
 /* Where a ray from o along unit d meets a sphere at the origin, or 0. */
 static int ray_sphere(const float o[3], const float d[3], float r, float *t0, float *t1)
@@ -2277,7 +2286,65 @@ static void ms_sun_depth(const struct atmosphere_params *ap, const float p[3], c
 	}
 }
 
-static void ms_compute(const struct atmosphere_params *ap, float *out)
+static void depth_compute(const struct atmosphere_params *ap, float *out)
+{
+	int ix, iy;
+
+	for (iy = 0; iy < DEPTH_LUT_HEIGHTS; iy++) {
+		float y = (float) iy / (DEPTH_LUT_HEIGHTS - 1);
+		float r = ap->r_planet + y * y * (ap->r_atm - ap->r_planet);
+		float sine = ap->r_planet / r;
+		float horizon = -sqrtf(fmaxf(1.0f - sine * sine, 0.0f));
+		float p[3] = { 0.0f, r, 0.0f };
+
+		for (ix = 0; ix < DEPTH_LUT_ANGLES; ix++, out += 3) {
+			float x = (float) ix / (DEPTH_LUT_ANGLES - 1);
+			float mu = fminf(horizon + x * x * (1.0f - horizon), 1.0f);
+			float s[3] = { sqrtf(fmaxf(1.0f - mu * mu, 0.0f)), mu, 0.0f };
+
+			ms_sun_depth(ap, p, s, &out[0], &out[1], &out[2]);
+			out[0] /= ap->r_planet;
+			out[1] /= ap->r_planet;
+			out[2] /= ap->r_planet;
+		}
+	}
+}
+
+/* As ms_sun_depth(), from the table. */
+static void depth_lookup(const struct atmosphere_params *ap, const float *table, const float p[3],
+			const float s[3], float *dr, float *dm, float *dz)
+{
+	float r = fmaxf(sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]), ap->r_planet);
+	float mu = (p[0] * s[0] + p[1] * s[1] + p[2] * s[2]) / r;
+	float sine = ap->r_planet / r;
+	float horizon = -sqrtf(fmaxf(1.0f - sine * sine, 0.0f));
+	float x, y, d[3];
+	int ix, iy, k;
+
+	if (mu < horizon) {
+		*dr = -1.0f;
+		*dm = *dz = 0.0f;
+		return;
+	}
+	x = sqrtf(fminf((mu - horizon) / (1.0f - horizon), 1.0f)) * (DEPTH_LUT_ANGLES - 1);
+	y = sqrtf(fminf((r - ap->r_planet) / (ap->r_atm - ap->r_planet), 1.0f)) * (DEPTH_LUT_HEIGHTS - 1);
+	ix = x < DEPTH_LUT_ANGLES - 2 ? (int) x : DEPTH_LUT_ANGLES - 2;
+	iy = y < DEPTH_LUT_HEIGHTS - 2 ? (int) y : DEPTH_LUT_HEIGHTS - 2;
+	x -= ix;
+	y -= iy;
+	table += (iy * DEPTH_LUT_ANGLES + ix) * 3;
+	for (k = 0; k < 3; k++) {
+		const float *above = table + DEPTH_LUT_ANGLES * 3;
+
+		d[k] = (1.0f - y) * ((1.0f - x) * table[k] + x * table[k + 3]) +
+			y * ((1.0f - x) * above[k] + x * above[k + 3]);
+	}
+	*dr = d[0] * ap->r_planet;
+	*dm = d[1] * ap->r_planet;
+	*dz = d[2] * ap->r_planet;
+}
+
+static void ms_compute(const struct atmosphere_params *ap, const float *depth, float *out)
 {
 	int ix, iy, k, i, c;
 
@@ -2317,7 +2384,7 @@ static void ms_compute(const struct atmosphere_params *ap, float *out)
 					rr = expf(-hy / ap->hr);
 					rm = expf(-hy / ap->hm);
 					ro = ozone_at(ap, hy);
-					ms_sun_depth(ap, y, s, &dr, &dm, &dz);
+					depth_lookup(ap, depth, y, s, &dr, &dm, &dz);
 					for (c = 0; c < 3; c++) {
 						float ss = ap->beta_r[c] * rr + ap->beta_m * rm;
 						float st = ap->beta_r[c] * rr + 1.1f * ap->beta_m * rm +
@@ -2345,7 +2412,7 @@ static void ms_compute(const struct atmosphere_params *ap, float *out)
 					for (c = 0; c < 3; c++)
 						n[c] = g[c] / len;
 					nl = fmaxf(n[0] * s[0] + n[1] * s[1] + n[2] * s[2], 0.0f);
-					ms_sun_depth(ap, g, s, &dr, &dm, &dz);
+					depth_lookup(ap, depth, g, s, &dr, &dm, &dz);
 					for (c = 0; c < 3; c++) {
 						float sun = dr < 0.0f ? 0.0f :
 							expf(-(ap->beta_r[c] * dr + 1.1f * ap->beta_m * dm +
@@ -2367,35 +2434,45 @@ static void ms_compute(const struct atmosphere_params *ap, float *out)
 	}
 }
 
-/* The table for this atmosphere, made the first time it is seen. */
-static GLuint ms_lut_for(const struct atmosphere_params *ap)
+static void table_texture(GLuint *id, int width, int height, const float *data)
 {
-	float key[7] = { ap->r_planet, ap->r_atm, ap->beta_r[0], ap->beta_r[1], ap->beta_r[2],
-			ap->beta_m, ap->beta_o[0] };
-	float *data;
-	int i;
-
-	for (i = 0; i < nms_lut; i++)
-		if (memcmp(ms_lut[i].key, key, sizeof(key)) == 0)
-			return ms_lut[i].tex;
-	if (nms_lut == (int) ARRAYSIZE(ms_lut))
-		return ms_lut[0].tex;	/* more than there are tables for: reuse */
-	data = malloc(sizeof(float) * 3 * MS_LUT_SIZE * MS_LUT_SIZE);
-	if (!data)
-		return 0;
-	ms_compute(ap, data);
-	glGenTextures(1, &ms_lut[nms_lut].tex);
-	glBindTexture(GL_TEXTURE_2D, ms_lut[nms_lut].tex);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16F, MS_LUT_SIZE, MS_LUT_SIZE, 0, GL_RGB, GL_FLOAT,
-			data);
+	if (!*id)
+		glGenTextures(1, id);
+	glBindTexture(GL_TEXTURE_2D, *id);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16F, width, height, 0, GL_RGB, GL_FLOAT, data);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	glBindTexture(GL_TEXTURE_2D, 0);
-	free(data);
-	memcpy(ms_lut[nms_lut].key, key, sizeof(key));
-	return ms_lut[nms_lut++].tex;
+}
+
+/* The tables for this atmosphere, made the first time it is seen, or again if it has not been
+ * seen for longer than any other when there is no more room. */
+static const struct air_tables *air_tables_for(const struct atmosphere_params *ap)
+{
+	static float depth[3 * DEPTH_LUT_ANGLES * DEPTH_LUT_HEIGHTS], ms[3 * MS_LUT_SIZE * MS_LUT_SIZE];
+	struct air_tables *a = &air_tables[0];
+	int i;
+
+	air_tables_used++;
+	for (i = 0; i < nair_tables; i++) {
+		if (memcmp(&air_tables[i].air, ap, sizeof(*ap)) == 0) {
+			air_tables[i].used = air_tables_used;
+			return &air_tables[i];
+		}
+		if (air_tables[i].used < a->used)
+			a = &air_tables[i];
+	}
+	if (nair_tables < (int) ARRAYSIZE(air_tables))
+		a = &air_tables[nair_tables++];
+	a->air = *ap;
+	a->used = air_tables_used;
+	depth_compute(ap, depth);
+	ms_compute(ap, depth, ms);
+	table_texture(&a->depth, DEPTH_LUT_ANGLES, DEPTH_LUT_HEIGHTS, depth);
+	table_texture(&a->ms, MS_LUT_SIZE, MS_LUT_SIZE, ms);
+	return a;
 }
 
 static const struct hdr_scene *frame_scene;	/* this frame's, while it is drawn */
@@ -2459,6 +2536,7 @@ static void draw_atmosphere(const struct hdr_drawable *d, const struct mat44 *mo
 {
 	struct hdr_program *p = &atmosphere_program;
 	struct gl_mesh *g = mesh_gl(d->m);
+	const struct air_tables *tables;
 	struct atmosphere_params ap;
 	union vec3 to_eye;
 
@@ -2490,8 +2568,12 @@ static void draw_atmosphere(const struct hdr_drawable *d, const struct mat44 *mo
 	glUniform3fv(hdr_uniform(p, "u_BetaO"), 1, ap.beta_o);
 	glUniform1f(hdr_uniform(p, "u_OzoneCenter"), ap.o_center);
 	glUniform1f(hdr_uniform(p, "u_OzoneWidth"), ap.o_width);
+	tables = air_tables_for(&ap);
+	glActiveTexture(GL_TEXTURE3);
+	glBindTexture(GL_TEXTURE_2D, tables->depth);
+	glUniform1i(hdr_uniform(p, "u_DepthLut"), 3);
 	glActiveTexture(GL_TEXTURE2);
-	glBindTexture(GL_TEXTURE_2D, settings->multiple_scattering ? ms_lut_for(&ap) : 0);
+	glBindTexture(GL_TEXTURE_2D, tables->ms);
 	glUniform1i(hdr_uniform(p, "u_MsLut"), 2);
 	glUniform1i(hdr_uniform(p, "u_HasMs"), settings->multiple_scattering);
 	glActiveTexture(GL_TEXTURE0);

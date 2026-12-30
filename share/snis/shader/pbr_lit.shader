@@ -561,6 +561,8 @@ void planet_detail(inout vec3 base, inout vec3 n, inout float rough)
 	if (land < 0.004)
 		return;
 	vec3 tw = pow(abs(p), vec3(8.0));
+	/* A plane that gives next to nothing is left out, and its six samples a layer with it. */
+	tw = max(tw / dot(tw, vec3(1.0)) - 0.02, vec3(0.0));
 	tw /= dot(tw, vec3(1.0));
 	vec3 bend = vec3(0.0);
 	/* Layers of the tile at repeat counts per face edge that share no period, crossfaded
@@ -598,15 +600,21 @@ void planet_detail(inout vec3 base, inout vec3 n, inout float rough)
 			if (w[m] < 0.004)
 				continue;
 			/* the three planes: x looks along yz, y along xz, z along xy */
-			vec4 ax = textureGrad(u_PDetailAlbedo, vec3(ux, float(m)), gxx, gxy);
-			vec4 ay = textureGrad(u_PDetailAlbedo, vec3(uy, float(m)), gyx, gyy);
-			vec4 az = textureGrad(u_PDetailAlbedo, vec3(uz, float(m)), gzx, gzy);
-			vec2 nx = transpose(R) * (textureGrad(u_PDetailNormal, vec3(ux, float(m)), gxx, gxy).xy * 2.0 - 1.0);
-			vec2 ny = transpose(R) * (textureGrad(u_PDetailNormal, vec3(uy, float(m)), gyx, gyy).xy * 2.0 - 1.0);
-			vec2 nz = transpose(R) * (textureGrad(u_PDetailNormal, vec3(uz, float(m)), gzx, gzy).xy * 2.0 - 1.0);
-			da += w[m] * (ax * tw.x + ay * tw.y + az * tw.z);
-			dn += w[m] * (vec3(0.0, nx.x, nx.y) * tw.x + vec3(ny.x, 0.0, ny.y) * tw.y +
-					vec3(nz.x, nz.y, 0.0) * tw.z);
+			if (tw.x > 0.0) {
+				vec2 nx = transpose(R) * (textureGrad(u_PDetailNormal, vec3(ux, float(m)), gxx, gxy).xy * 2.0 - 1.0);
+				da += w[m] * tw.x * textureGrad(u_PDetailAlbedo, vec3(ux, float(m)), gxx, gxy);
+				dn += w[m] * tw.x * vec3(0.0, nx.x, nx.y);
+			}
+			if (tw.y > 0.0) {
+				vec2 ny = transpose(R) * (textureGrad(u_PDetailNormal, vec3(uy, float(m)), gyx, gyy).xy * 2.0 - 1.0);
+				da += w[m] * tw.y * textureGrad(u_PDetailAlbedo, vec3(uy, float(m)), gyx, gyy);
+				dn += w[m] * tw.y * vec3(ny.x, 0.0, ny.y);
+			}
+			if (tw.z > 0.0) {
+				vec2 nz = transpose(R) * (textureGrad(u_PDetailNormal, vec3(uz, float(m)), gzx, gzy).xy * 2.0 - 1.0);
+				da += w[m] * tw.z * textureGrad(u_PDetailAlbedo, vec3(uz, float(m)), gzx, gzy);
+				dn += w[m] * tw.z * vec3(nz.x, nz.y, 0.0);
+			}
 		}
 		da += (1.0 - min(land, 1.0)) * vec4(0.5);
 		base *= mix(vec3(1.0), 2.0 * da.rgb, a);

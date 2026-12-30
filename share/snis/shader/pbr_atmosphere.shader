@@ -36,7 +36,6 @@ void main()
 
 #define PI 3.14159265358979
 #define VIEW_STEPS 16
-#define SUN_STEPS 8
 
 uniform vec3 u_EyePos;
 uniform vec3 u_Center;
@@ -59,6 +58,7 @@ uniform float u_OzoneWidth;
 uniform float u_Exposure;
 uniform sampler2D u_MsLut;	/* multiple scattering by sun angle and altitude; hdr/hdr_renderer.c */
 uniform int u_HasMs;
+uniform sampler2D u_DepthLut;	/* the air toward the sun, by its angle and altitude; likewise */
 
 in vec3 v_WorldPos;
 
@@ -96,19 +96,19 @@ vec3 density(vec3 p)
  * atmosphere; a negative x means the planet is in the way. */
 vec3 sun_depth(vec3 p, vec3 l)
 {
-	float t0, t1, tp0, tp1;
-	vec3 depth = vec3(0.0);
-	int i;
+	const vec2 size = vec2(64.0, 32.0);	/* the table's; its outer texels are the ends */
+	float t0, t1, r, sine, horizon;
+	vec2 at;
 
-	if (sphere(p, l, u_RPlanet, tp0, tp1) && tp0 > 0.0)
+	if (sphere(p, l, u_RPlanet, t0, t1) && t0 > 0.0)
 		return vec3(-1.0);
-	sphere(p, l, u_RAtmosphere, t0, t1);
-	for (i = 0; i < SUN_STEPS; i++) {
-		float ds = t1 / float(SUN_STEPS);
-
-		depth += density(p + l * (float(i) + 0.5) * ds) * ds;
-	}
-	return depth;
+	r = max(length(p - u_Center), u_RPlanet);
+	sine = u_RPlanet / r;
+	horizon = -sqrt(max(1.0 - sine * sine, 0.0));
+	at = vec2((dot(p - u_Center, l) / r - horizon) / (1.0 - horizon),
+			(r - u_RPlanet) / (u_RAtmosphere - u_RPlanet));
+	at = sqrt(clamp(at, 0.0, 1.0));
+	return texture(u_DepthLut, (at * (size - 1.0) + 0.5) / size).rgb * u_RPlanet;
 }
 
 void main()
