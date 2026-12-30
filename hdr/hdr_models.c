@@ -70,6 +70,7 @@ static struct hdr_model {
 } model[MAX_MODELS];
 static int nmodels;
 static unsigned int system_hash;	/* of the solar system's name */
+static char system_rock;		/* the kind of rock it is said to have, or 0 */
 
 /* The maps, where each goes in the material, and whether its colour is encoded for a display. */
 static const struct map {
@@ -428,14 +429,16 @@ static char rock_here(void)
 	for (i = 0; i < nmodels; i++)
 		if (model[i].rock && !strchr(kind, model[i].rock) && n < (int) sizeof(kind) - 1)
 			kind[n++] = model[i].rock;
+	if (system_rock && strchr(kind, system_rock))
+		return system_rock;
 	return n ? kind[system_hash % n] : 0;
 }
 
-void hdr_models_set_system(const char *name)
+void hdr_models_set_system(const char *name, char rock)
 {
-	char rock;
 	int i;
 
+	system_rock = rock;
 	system_hash = 2166136261u;	/* FNV-1a */
 	while (*name)
 		system_hash = (system_hash ^ (unsigned char) *name++) * 16777619u;

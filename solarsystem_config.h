@@ -37,6 +37,7 @@ struct solarsystem_asset_spec {
 	char *sun_texture;
 	char *skybox_prefix;
 	char *hdr_skybox;	/* a KTX2 cubemap for the HDR renderer, or NULL to use the skybox */
+	char hdr_asteroids;	/* what its asteroids are of: 'C'arbon, 'S'tony, 'M'etallic, or 0 if not stated */
 	char **planet_texture;
 	char **planet_normalmap;
 	char **planet_type;

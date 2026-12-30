@@ -365,6 +365,24 @@ struct solarsystem_asset_spec *solarsystem_asset_spec_read(char *filename)
 			}
 			a->hdr_skybox = strdup(get_field(line));
 			continue;
+		} else if (has_prefix("hdr asteroids:", line)) {
+			field = get_field(line);
+			if (a->hdr_asteroids) {
+				fprintf(stderr, "%s:line %d: too many hdr asteroids.\n", filename, ln);
+				goto bad_line;
+			}
+			if (strcmp(field, "carbon") == 0) {
+				a->hdr_asteroids = 'C';
+			} else if (strcmp(field, "stony") == 0) {
+				a->hdr_asteroids = 'S';
+			} else if (strcmp(field, "metallic") == 0) {
+				a->hdr_asteroids = 'M';
+			} else {
+				fprintf(stderr, "%s:line %d: hdr asteroids must be carbon, stony or metallic.\n",
+					filename, ln);
+				goto bad_line;
+			}
+			continue;
 		} else if (has_prefix("star diameter pixels:", line)) {
 			float value;
 
@@ -597,6 +615,7 @@ static void print_solarsystem_config(char *name, struct solarsystem_asset_spec *
 	printf("  Sun texture: %s\n", ss->sun_texture);
 	printf("  skybox prefix: %s\n", ss->skybox_prefix);
 	printf("  hdr skybox: %s\n", ss->hdr_skybox ? ss->hdr_skybox : "none");
+	printf("  hdr asteroids: %c\n", ss->hdr_asteroids ? ss->hdr_asteroids : '-');
 	printf("  sun style: %s\n",
 		ss->sun_style == SOLARSYSTEM_SUN_STYLE_SHADER ? "shader" : "texture");
 	printf("  star temperature: %g K, tint: %g %g %g\n", ss->star_temperature,

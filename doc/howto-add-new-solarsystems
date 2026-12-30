@@ -366,6 +366,15 @@ supercompression.  Ships are lit by it as well as seen against it.  The skybox
 texture is still needed, for everything else that draws the sky, and without this
 line the HDR renderer uses it too.
 
+You may also say what the asteroids are of, as the HDR renderer draws them:
+
+hdr asteroids: stony
+
+It is carbon (dark grey), stony or metallic, for all the asteroids of the solar
+system, and the hide of its space monsters is like them.  Without this line it
+goes by the name of the solar system.  It changes nothing about the minerals
+that science finds in them.
+
 A planet may have maps of its own for the HDR renderer.  Name them on the line
 after its "planet texture:" line, by the start of their file names:
 

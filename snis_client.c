@@ -28284,7 +28284,7 @@ static int load_per_solarsystem_textures(void)
 					old_solarsystem_assets, solarsystem_assets);
 	fprintf(stderr, "load_per_solarsystem_textures, loading\n");
 #ifndef USE_GLES
-	hdr_models_set_system(solarsystem_name);
+	hdr_models_set_system(solarsystem_name, solarsystem_assets->hdr_asteroids);
 #endif
 	if (!lua_skybox_prefix)
 		snprintf(path, sizeof(path), "solarsystems/%s/%s",

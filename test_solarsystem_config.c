@@ -130,12 +130,41 @@ static void test_hdr_planet_maps(void)
 	}
 }
 
+static void test_hdr_asteroids(void)
+{
+	static const struct {
+		const char *text;
+		int errors;
+		char kind;
+		const char *what;
+	} t[] = {
+		{ "skybox texture: skybox\n", 0, 0, "there is none unless it is stated" },
+		{ "hdr asteroids: carbon\n", 0, 'C', "carbon" },
+		{ "hdr asteroids: stony\n", 0, 'S', "stony" },
+		{ "hdr asteroids: metallic\n", 0, 'M', "metallic" },
+		{ "hdr asteroids: cheese\n", 1, 0, "any other is one error" },
+		{ "hdr asteroids: stony\nhdr asteroids: carbon\n", 1, 'S', "two of them is one error" },
+	};
+	struct solarsystem_asset_spec *s;
+	int i;
+
+	printf("a kind of asteroid for the HDR renderer is optional:\n");
+	for (i = 0; i < (int) (sizeof(t) / sizeof(t[0])); i++) {
+		s = read_fixture(t[i].text);
+		if (!s)
+			continue;
+		check(s->spec_errors == t[i].errors && s->hdr_asteroids == t[i].kind, t[i].what);
+		solarsystem_asset_spec_free(s);
+	}
+}
+
 static int run_self_tests(void)
 {
 	printf("test_solarsystem_config:\n");
 	test_nonfinite_floats();
 	test_hdr_skybox();
 	test_hdr_planet_maps();
+	test_hdr_asteroids();
 	if (failures) {
 		printf("test_solarsystem_config: %d FAILED\n", failures);
 		return 1;

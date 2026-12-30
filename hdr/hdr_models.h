@@ -73,8 +73,8 @@ void hdr_model_attach(const struct mesh *m, const char *file);
 /* Where the engines of what is drawn for M are, or NULL if that is M. */
 struct thrust_attachment_point *hdr_model_ports(const struct mesh *m);
 
-/* The solar system is now the one of this name. */
-void hdr_models_set_system(const char *name);
+/* The solar system is now the one of this name, and has this kind of rock (0: go by the name). */
+void hdr_models_set_system(const char *name, char rock);
 
 /* Of the thread that draws: load a little of what is wanted, once a frame; and put a drawable's
  * detailed model in the place of its mesh, if it has one and it is ready.  Returns 0 if D, made from
