@@ -33041,6 +33041,8 @@ static void nl_raise_or_lower_npa(struct snis_nl_context *ctx, int argc, char *a
 	if (prep < 0)
 		goto no_understand;
 	adj = nl_find_next_word(argc, pos, POS_ADJECTIVE, prep + 1);
+	if (adj < 0) /* as in: maximum coolant to warp drive */
+		adj = nl_find_next_word(argc, pos, POS_NOUN, prep + 1);
 	if (adj < 0)
 		goto no_understand;
 
@@ -33101,6 +33103,21 @@ static void nl_raise_npa(struct snis_nl_context *ctx,
 		union snis_nl_extra_data extra_data[])
 {
 	nl_raise_or_lower_npa(ctx, argc, argv, pos, extra_data, 1);
+}
+
+/* E.g.: maximum warp */
+static void nl_maximum_a(struct snis_nl_context *ctx, int argc, char *argv[], int pos[],
+		__attribute__((unused)) union snis_nl_extra_data extra_data[])
+{
+	struct game_client *c = snis_nl_get_user_context(ctx);
+	const int adj = nl_find_next_word(argc, pos, POS_ADJECTIVE, 0);
+
+	if (adj >= 0 && strcasecmp(argv[adj], "warp") == 0)
+		nl_set_warpdrive(c, "warp drive", 1.0);
+	else if (adj >= 0 && strcasecmp(argv[adj], "impulse") == 0)
+		nl_set_impulse_drive(c, "impulse drive", 1.0);
+	else
+		queue_add_text_to_speech(c, "I don't know how to adjust that.");
 }
 
 static void nl_lower_npa(struct snis_nl_context *ctx,
@@ -33505,6 +33522,21 @@ no_understand:
 }
 
 /* "zoom in/out x%" */
+/* zoom maximum, zoom minimum */
+static void nl_zoom_a(struct snis_nl_context *ctx, int argc, char *argv[], int pos[],
+		__attribute__((unused)) union snis_nl_extra_data extra_data[])
+{
+	struct game_client *c = snis_nl_get_user_context(ctx);
+	const int adj = nl_find_next_word(argc, pos, POS_ADJECTIVE, 0);
+
+	if (adj >= 0 && strcasecmp(argv[adj], "maximum") == 0)
+		nl_set_zoom(c, "", 1.0);
+	else if (adj >= 0 && strcasecmp(argv[adj], "minimum") == 0)
+		nl_set_zoom(c, "", 0.0);
+	else
+		queue_add_text_to_speech(c, "I do not understand your zoom request.");
+}
+
 static void nl_zoom_pq(struct snis_nl_context *ctx,
 		int argc, char *argv[], int pos[], union snis_nl_extra_data extra_data[])
 {
@@ -34342,6 +34374,8 @@ static void init_dictionary(struct snis_nl_context *ctx)
 	snis_nl_add_dictionary_verb(ctx, "maximum",		"raise",	"n", nl_raise_n);	/* maximum warp drive */
 	snis_nl_add_dictionary_verb(ctx, "shields",		"shields",	"p", nl_shields_p);	/* shields up/down */
 	snis_nl_add_dictionary_verb(ctx, "maximum",		"raise",	"n", nl_raise_n);	/* max warp */
+	snis_nl_add_dictionary_verb(ctx, "maximum",		"raise",	"a", nl_maximum_a);
+	snis_nl_add_dictionary_verb(ctx, "maximum",		"raise",	"npn", nl_raise_npa);
 	snis_nl_add_dictionary_verb(ctx, "maximum",		"raise",	"npa", nl_raise_npa); /* max power to impulse */
 	snis_nl_add_dictionary_verb(ctx, "engage",		"engage",	"n", nl_engage_n);
 	snis_nl_add_dictionary_verb(ctx, "engage",		"engage",	"npn", nl_engage_npn);
@@ -34377,6 +34411,7 @@ static void init_dictionary(struct snis_nl_context *ctx)
 	snis_nl_add_dictionary_verb(ctx, "roll",		"roll",		"qaa", nl_turn_qaa);
 	snis_nl_add_dictionary_verb(ctx, "zoom",		"zoom",		"", nl_zoom);
 	snis_nl_add_dictionary_verb(ctx, "zoom",		"zoom",		"q", nl_zoom_q);
+	snis_nl_add_dictionary_verb(ctx, "zoom",		"zoom",		"a", nl_zoom_a);
 	snis_nl_add_dictionary_verb(ctx, "zoom",		"zoom",		"p", nl_zoom_p);
 	snis_nl_add_dictionary_verb(ctx, "zoom",		"zoom",		"pq", nl_zoom_pq);
 	snis_nl_add_dictionary_verb(ctx, "magnify",		"zoom",		"", nl_zoom);
