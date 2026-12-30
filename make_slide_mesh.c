@@ -63,8 +63,8 @@ int main(int argc, char *argv[])
 	struct mesh_slide *s;
 	struct mesh *m;
 
-	if (argc != 3) {
-		fprintf(stderr, "usage: make_slide_mesh MODEL.obj OUT.slide\n");
+	if (argc < 3 || argc > 4) {
+		fprintf(stderr, "usage: make_slide_mesh MODEL.obj OUT.slide [SCALE]\n");
 		return 1;
 	}
 	m = read_mesh(argv[1]);
@@ -72,6 +72,8 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "make_slide_mesh: cannot read %s\n", argv[1]);
 		return 1;
 	}
+	if (argc == 4)
+		mesh_scale(m, atof(argv[3]));
 	if (m->tex)	/* a normal map is made for these tangents */
 		mesh_set_mikktspace_tangents_and_bitangents(m);
 	s = mesh_slide_build(m);

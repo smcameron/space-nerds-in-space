@@ -245,7 +245,7 @@ int hdr_render_entities(struct entity_context *cx)
 	float nearest_sun = 0.0f, distance;
 	int i, rc, n = cx->nnear_to_far_entity_depth;
 
-	if (n > room) {
+	if (2 * n > room) {		/* a ship's windows are a drawable of their own */
 		struct hdr_drawable *more = realloc(scene.drawable, 2 * n * sizeof(*more));
 
 		if (!more)
@@ -273,6 +273,8 @@ int hdr_render_entities(struct entity_context *cx)
 		}
 		hdr_model_dress(d);
 		if (d->slide || textures_ready(d->material))
+			scene.ndrawables++;
+		if (hdr_model_glass(&scene.drawable[scene.ndrawables], d))
 			scene.ndrawables++;
 	}
 

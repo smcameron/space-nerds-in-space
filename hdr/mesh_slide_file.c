@@ -23,7 +23,6 @@
 #include <string.h>
 #include <math.h>
 
-#include "quat.h"
 #include "mesh_slide.h"
 #include "mesh_slide_file.h"
 
@@ -125,48 +124,6 @@ bad:
 	return NULL;
 }
 
-static void transform_place(float *p, const union quat *turn, float scale)
-{
-	union vec3 v = { { p[0], p[1], p[2] } };
-
-	quat_rot_vec_self(&v, turn);
-	p[0] = v.v.x * scale;
-	p[1] = v.v.y * scale;
-	p[2] = v.v.z * scale;
-}
-
-static void turn_direction(short *n, const union quat *turn)
-{
-	union vec3 v = { { n[0], n[1], n[2] } };
-	int i;
-
-	quat_rot_vec_self(&v, turn);
-	for (i = 0; i < 3; i++)
-		n[i] = (short) lrintf(fmaxf(-32767.0f, fminf(32767.0f, v.vec[i])));
-}
-
-void mesh_slide_transform(struct mesh_slide *s, const union quat *turn, float scale)
-{
-	int i, j;
-
-	for (i = 0; i < s->nlevels; i++) {
-		struct mesh_slide_level *l = &s->level[i];
-
-		l->error *= scale;
-		l->end_error *= scale;
-		for (j = 0; j < l->nvertices; j++) {
-			struct mesh_slide_vertex *v = &l->v[j];
-
-			transform_place(v->pos, turn, scale);
-			transform_place(v->pos2, turn, scale);
-			turn_direction(v->normal, turn);
-			turn_direction(v->normal2, turn);
-			turn_direction(v->tangent, turn);
-			turn_direction(v->tangent2, turn);
-		}
-	}
-}
-
 #ifdef TEST_MESH_SLIDE_FILE
 
 /* A mesh that is written comes back the same, and one cut short does not come back. */
@@ -175,7 +132,6 @@ static int test_mesh_slide_file(const char *path)
 	struct mesh_slide_vertex v[3] = { { .pos = { 1, 2, 3 } }, { .pos = { 4, 5, 6 } }, { .pos = { 7, 8, 9 } } };
 	unsigned int index[3] = { 0, 1, 2 };
 	struct mesh_slide s = { .nlevels = 1 }, *r;
-	union quat turn;
 	float radius = 0.0f;
 	int failures = 0;
 	FILE *f;
@@ -185,7 +141,6 @@ static int test_mesh_slide_file(const char *path)
 	s.level[0].index = index;
 	s.level[0].nindices = 3;
 	s.level[0].end_error = 0.5f;
-	v[1].normal[0] = 32767;
 	if (mesh_slide_write(&s, 12.0f, path) != 0)
 		return 1;
 	r = mesh_slide_read(path, &radius);
@@ -193,12 +148,6 @@ static int test_mesh_slide_file(const char *path)
 		return 1;
 	if (radius != 12.0f || r->nlevels != 1 || memcmp(r->level[0].v, v, sizeof(v)) != 0 ||
 			memcmp(r->level[0].index, index, sizeof(index)) != 0)
-		failures++;
-	quat_init_axis(&turn, 0.0f, 0.0f, 1.0f, M_PI / 2.0);
-	mesh_slide_transform(r, &turn, 2.0f);
-	if (fabsf(r->level[0].v[0].pos[0] + 4.0f) > 1e-4f || fabsf(r->level[0].v[0].pos[1] - 2.0f) > 1e-4f ||
-			fabsf(r->level[0].v[0].pos[2] - 6.0f) > 1e-4f || r->level[0].end_error != 1.0f ||
-			r->level[0].v[1].normal[1] < 32760)
 		failures++;
 	mesh_slide_free(r);
 

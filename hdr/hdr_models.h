@@ -21,22 +21,28 @@
 #define HDR_MODELS_H__
 
 struct mesh;
+struct entity_context;
+struct entity;
 struct hdr_drawable;
-union quat;
+struct thrust_attachment_point;
 
 /* Detailed models with physically based maps, which the HDR renderer draws in place of the game's.
  *
  * hdr_models.txt, in the asset directory, lists them, a line each: the name of one of the game's
- * model files, and the start of the names of the files that take its place, in the asset
- * directory:
+ * model files, and the start of the names of the files that take its place, in the asset directory:
  *
  *	destroyer.stl pbr/destroyer/destroyer
  *
- * That is pbr/destroyer/destroyer.slide, the mesh, which make_slide_mesh makes, in the same place
- * and at the same size as the game's; and its maps, all optional, as the labs' compress_maps
+ * That is pbr/destroyer/destroyer.slide, the mesh, which make_slide_mesh makes, facing along x in
+ * the game's own units: ship_types.txt's turns and scaling, and the halving that every ship gets,
+ * are for the game's model only.  destroyer-ports.h is where its engines are, in the same units.
+ * And its maps, all optional, as the labs' compress_maps
  * makes them: destroyer-albedo.ktx2, -normal, -orm (occlusion, roughness, metalness), -emission,
  * -ext (clear coat and iridescence), and -detail_mask with the tiles it chooses between and
  * -detail.txt with their scale.
+ *
+ * destroyer-glass.obj, if there is one, is its windows' panes, and -glass.txt what they are like:
+ * what each lets through of red, green and blue, and the albedo of the film on them.
  *
  * One is loaded once it is first to be drawn, a file a frame, and until then the game's own is
  * drawn. */
@@ -44,14 +50,18 @@ union quat;
 /* Read the list; no file is no list.  Call it before the models are read. */
 void hdr_models_read_list(const char *asset_dir);
 
-/* The game has read model file FILE as M.  And has turned or scaled M since. */
+/* The game has read model file FILE as M. */
 void hdr_model_attach(const struct mesh *m, const char *file);
-void hdr_model_rotate(const struct mesh *m, const union quat *q);
-void hdr_model_scale(const struct mesh *m, float scale);
+
+/* Where the engines of what is drawn for M are, or NULL if that is M. */
+struct thrust_attachment_point *hdr_model_ports(const struct mesh *m);
 
 /* Of the thread that draws: load a little of what is wanted, once a frame; and put a drawable's
  * detailed model in the place of its mesh, if it has one and it is ready. */
 void hdr_models_load_some(void);
 void hdr_model_dress(struct hdr_drawable *d);
+
+/* Make GLASS the panes of D, once that is dressed.  Returns whether it has any. */
+int hdr_model_glass(struct hdr_drawable *glass, const struct hdr_drawable *d);
 
 #endif

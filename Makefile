@@ -419,7 +419,8 @@ _VIEWER_COMMON_OBJS=shader.o ${GRAPH_OBJS} snis_graph.o \
 				mtwist.o material.o entity.o snis_alloc.o matrix.o stacktrace.o stl_parser.o \
 				snis_typeface.o snis_font.o string-utils.o ui_colors.o liang-barsky.o \
 				bline.o vec4.o open-simplex-noise.o replacement_assets.o \
-				snis_xwindows_hacks.o workqueue.o pthread_util.o
+				snis_xwindows_hacks.o workqueue.o pthread_util.o \
+				thrust_attachment.o
 
 _SDLCLIENTOBJS=mesh_viewer.o ${_VIEWER_COMMON_OBJS}
 SDLCLIENTOBJS=$(patsubst %,$(OD)/%,${_SDLCLIENTOBJS}) mikktspace/mikktspace.o
