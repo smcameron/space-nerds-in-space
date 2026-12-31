@@ -1611,7 +1611,8 @@ static void add_ship_thrust_entities(struct entity *thrust_entity[], int *nthrus
 static int update_econ_ship(uint32_t id, uint32_t timestamp, double x, double y, double z,
 			union quat *orientation, uint32_t victim_id,
 			uint8_t shiptype, uint8_t ai[], double threat_level,
-			uint8_t npoints, union vec3 *patrol, uint8_t faction, uint8_t rts_order)
+			uint8_t npoints, union vec3 *patrol, uint8_t faction, uint8_t rts_order,
+			uint8_t lights_power, uint8_t red_alert)
 {
 	int i;
 	struct entity *e;
@@ -1678,6 +1679,8 @@ static int update_econ_ship(uint32_t id, uint32_t timestamp, double x, double y,
 	go[i].tsd.ship.ai[0].u.attack.victim_id = (int32_t) victim_id;
 	go[i].tsd.ship.shiptype = shiptype;
 	go[i].tsd.ship.threat_level = (float) threat_level;
+	go[i].tsd.ship.lights_power = lights_power;
+	go[i].tsd.ship.red_alert = red_alert;
 	memcpy(go[i].ai, ai, MAX_AI_STACK_ENTRIES);
 	ai[MAX_AI_STACK_ENTRIES - 1] = '\0';
 	if (npoints > MAX_AI_STACK_ENTRIES)
@@ -7748,7 +7751,7 @@ static void comms_setup_rts_buttons(int activate, struct snis_entity *player_shi
 static int process_update_ship_packet(uint8_t opcode)
 {
 	int i;
-	unsigned char buffer[146];
+	unsigned char buffer[148];
 	struct packed_buffer pb;
 	uint16_t alive;
 	uint32_t id, timestamp, torpedoes;
@@ -7765,7 +7768,7 @@ static int process_update_ship_packet(uint8_t opcode)
 		reverse, trident, in_secure_area, docking_magnets, emf_detector,
 		nav_mode, warp_core_status, rts_mode, exterior_lights, alarms_silenced,
 		missile_lock_detected, rts_active_button, comms_crypto_mode,
-		align_sciball_to_ship, sci_auto_sweep;
+		align_sciball_to_ship, sci_auto_sweep, lights_power, red_alert;
 	union quat orientation, sciball_orientation, weap_orientation, hg_ant_orientation;
 	union euler ypr;
 	struct entity *e;
@@ -7787,7 +7790,7 @@ static int process_update_ship_packet(uint8_t opcode)
 				&torpedoes,
 				&dsheading,
 				&dbeamwidth);
-	packed_buffer_extract(&pb, "bbbwwbbbbbbbbbbbbwQQQQSSSbB8bbbwwbSS",
+	packed_buffer_extract(&pb, "bbbwwbbbbbbbbbbbbwQQQQSSSbB8bbbwwbSSbb",
 			&tloading, &throttle, &rpm, &fuel, &oxygen, &temp,
 			&scizoom, &weapzoom, &navzoom, &mainzoom,
 			&warpdrive,
@@ -7805,7 +7808,8 @@ static int process_update_ship_packet(uint8_t opcode)
 			&comms_crypto_mode, &rts_active_button, &wallet,
 			&viewpoint_object, &sci_auto_sweep,
 			&docking_port_alignment, (int32_t) 1000000,
-			&docking_port_vdiff, (int32_t) 1000000);
+			&docking_port_vdiff, (int32_t) 1000000,
+			&lights_power, &red_alert);
 	tloaded = (tloading >> 4) & 0x0f;
 	tloading = tloading & 0x0f;
 	quat_to_euler(&ypr, &orientation);	
@@ -7854,6 +7858,8 @@ static int process_update_ship_packet(uint8_t opcode)
 	o->tsd.ship.navzoom = navzoom;
 	o->tsd.ship.mainzoom = mainzoom;
 	o->tsd.ship.warpdrive = warpdrive;
+	o->tsd.ship.lights_power = lights_power;
+	o->tsd.ship.red_alert = red_alert;
 	o->tsd.ship.missile_count = missile_count;
 	/* mirrored by sci_ui.align_sciball_to_ship in show_3d_science() */
 	o->tsd.ship.align_sciball_to_ship = align_sciball_to_ship;
@@ -8013,17 +8019,17 @@ static int process_update_econ_ship_packet(uint8_t opcode)
 	uint8_t faction;
 	double dx, dy, dz, px, py, pz;
 	union quat orientation;
-	uint8_t shiptype, ai[MAX_AI_STACK_ENTRIES], npoints, rts_order;
+	uint8_t shiptype, ai[MAX_AI_STACK_ENTRIES], npoints, rts_order, lights_power, red_alert;
 	union vec3 patrol[MAX_PATROL_POINTS];
 	double threat_level;
 	int rc;
 
 	assert(sizeof(buffer) > sizeof(struct update_econ_ship_packet) - sizeof(uint8_t));
-	rc = read_and_unpack_buffer(buffer, "wwSSSQbbb", &id, &timestamp,
+	rc = read_and_unpack_buffer(buffer, "wwSSSQbbbbb", &id, &timestamp,
 				&dx, (int32_t) UNIVERSE_DIM, &dy, (int32_t) UNIVERSE_DIM, 
 				&dz, (int32_t) UNIVERSE_DIM,
 				&orientation,
-				&shiptype, &faction, &rts_order);
+				&shiptype, &faction, &rts_order, &lights_power, &red_alert);
 	if (rc != 0)
 		return rc;
 	if (opcode != OPCODE_ECON_UPDATE_SHIP_DEBUG_AI) {
@@ -8059,7 +8065,8 @@ static int process_update_econ_ship_packet(uint8_t opcode)
 done:
 	pthread_mutex_lock(&universe_mutex);
 	rc = update_econ_ship(id, timestamp, dx, dy, dz, &orientation, victim_id,
-				shiptype, ai, threat_level, npoints, patrol, faction, rts_order);
+				shiptype, ai, threat_level, npoints, patrol, faction, rts_order,
+				lights_power, red_alert);
 	pthread_mutex_unlock(&universe_mutex);
 	return (rc < 0);
 } 

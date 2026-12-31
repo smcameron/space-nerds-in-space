@@ -372,6 +372,8 @@ struct update_ship_packet {
 	uint8_t sci_auto_sweep;
 	uint32_t docking_port_alignment;
 	uint32_t docking_port_vdiff;
+	uint8_t lights_power; /* 255 for all that its lights need */
+	uint8_t red_alert;
 };
 
 struct ship_sdata_packet {
@@ -415,6 +417,8 @@ struct update_econ_ship_packet {
 	union quat orientation;
 	uint8_t shiptype; /* same as ship_sdata_packet subclass */
 	uint8_t rts_order; /* current order of this ship */
+	uint8_t lights_power; /* 255 for all that its lights need */
+	uint8_t red_alert;
 };
 
 struct client_ship_id_packet {

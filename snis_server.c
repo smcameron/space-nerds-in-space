@@ -28438,6 +28438,29 @@ static int insane(unsigned char *word, int len)
 	return 0;
 }
 
+/* How much power a ship's lights have, 255 for all that they need: for a player's ship what its power
+ * grid is up to, and for any other, which has none, all until it is half wrecked and then less and less. */
+static uint8_t ship_lights_power(struct snis_entity *o)
+{
+	int left = 255 - o->tsd.ship.damage.shield_damage;
+
+	if (o->type == OBJTYPE_BRIDGE)
+		return o->tsd.ship.power_data.voltage;
+	return left >= 128 ? 255 : 2 * left;
+}
+
+/* A player's ship is at red alert when its crew says so, and any other when it is out to attack. */
+static uint8_t ship_is_at_red_alert(struct snis_entity *o)
+{
+	int n = o->tsd.ship.nai_entries - 1;
+
+	if (o->type == OBJTYPE_BRIDGE) {
+		n = lookup_bridge_by_shipid(o->id);
+		return n >= 0 && bridgelist[n].red_alert_mode;
+	}
+	return n >= 0 && o->tsd.ship.ai[n].ai_mode == AI_MODE_ATTACK;
+}
+
 static void send_econ_update_ship_packet(struct game_client *c,
 	struct snis_entity *o)
 {
@@ -28534,10 +28557,11 @@ static void send_econ_update_ship_packet(struct game_client *c,
 			}
 		}
 	}
-	pb_queue_to_client(c, packed_buffer_new("bwwSSSQbbb", opcode,
+	pb_queue_to_client(c, packed_buffer_new("bwwSSSQbbbbb", opcode,
 			o->id, o->timestamp, o->x, (int32_t) UNIVERSE_DIM,
 			o->y, (int32_t) UNIVERSE_DIM, o->z, (int32_t) UNIVERSE_DIM,
-			&o->orientation, o->tsd.ship.shiptype, o->sdata.faction, rts_order));
+			&o->orientation, o->tsd.ship.shiptype, o->sdata.faction, rts_order,
+			ship_lights_power(o), ship_is_at_red_alert(o)));
 
 	if (!c->debug_ai)
 		return;
@@ -28824,7 +28848,7 @@ static void send_update_ship_packet(struct game_client *c,
 	packed_buffer_append(pb, "bwwhSSS", opcode, o->id, o->timestamp, o->alive,
 			o->x, (int32_t) UNIVERSE_DIM, o->y, (int32_t) UNIVERSE_DIM,
 			o->z, (int32_t) UNIVERSE_DIM);
-	packed_buffer_append(pb, "RRRwRRbbbwwbbbbbbbbbbbbwQQQQSSSbB8bbbwwbSS",
+	packed_buffer_append(pb, "RRRwRRbbbwwbbbbbbbbbbbbwQQQQSSSbB8bbbwwbSSbb",
 			o->tsd.ship.yaw_velocity,
 			o->tsd.ship.pitch_velocity,
 			o->tsd.ship.roll_velocity,
@@ -28862,7 +28886,8 @@ static void send_update_ship_packet(struct game_client *c,
 			wallet, o->tsd.ship.viewpoint_object,
 			o->tsd.ship.sci_auto_sweep,
 			alignment * 100000, (int32_t) 1000000,
-			vdiff * 100000, (int32_t) 1000000);
+			vdiff * 100000, (int32_t) 1000000,
+			ship_lights_power(o), ship_is_at_red_alert(o));
 	pb_queue_to_client(c, pb);
 
 	/* now that we've sent the accumulated value, clear the emf_detector to the noise floor */
