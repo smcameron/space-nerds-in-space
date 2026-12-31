@@ -1681,6 +1681,8 @@ static int update_econ_ship(uint32_t id, uint32_t timestamp, double x, double y,
 	go[i].tsd.ship.threat_level = (float) threat_level;
 	go[i].tsd.ship.lights_power = lights_power;
 	go[i].tsd.ship.red_alert = red_alert;
+	if (go[i].entity)
+		update_entity_lights(go[i].entity, lights_power / 255.0f, red_alert);
 	memcpy(go[i].ai, ai, MAX_AI_STACK_ENTRIES);
 	ai[MAX_AI_STACK_ENTRIES - 1] = '\0';
 	if (npoints > MAX_AI_STACK_ENTRIES)
@@ -7860,6 +7862,8 @@ static int process_update_ship_packet(uint8_t opcode)
 	o->tsd.ship.warpdrive = warpdrive;
 	o->tsd.ship.lights_power = lights_power;
 	o->tsd.ship.red_alert = red_alert;
+	if (o->entity)
+		update_entity_lights(o->entity, lights_power / 255.0f, red_alert);
 	o->tsd.ship.missile_count = missile_count;
 	/* mirrored by sci_ui.align_sciball_to_ship in show_3d_science() */
 	o->tsd.ship.align_sciball_to_ship = align_sciball_to_ship;

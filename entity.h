@@ -138,6 +138,9 @@ GLOBAL struct entity *get_entity(struct entity_context *cx, int n);
 /* Any number that stays the thing's own: the HDR renderer picks one of several models, and turns its
  * colour a little, by it. */
 GLOBAL void update_entity_variant(struct entity *e, unsigned int variant);
+/* For the HDR renderer, the lights of a ship: how much of the power that they need there is, 0 to 1, and
+ * whether it is at red alert.  Anything has it all, and is not, until told otherwise. */
+GLOBAL void update_entity_lights(struct entity *e, float power, int red_alert);
 GLOBAL void entity_set_user_data(struct entity *e, void *user_data);
 GLOBAL void *entity_get_user_data(struct entity *e);
 GLOBAL void set_window_offset(struct entity_context *cx, float x, float y);

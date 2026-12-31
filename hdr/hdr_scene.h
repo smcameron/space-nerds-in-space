@@ -162,6 +162,12 @@ struct hdr_drawable {
 	 * below 0 for less.  0, 0, 0 is as its maps have it.  For hdr_renderer. */
 	float skew[3];
 
+	/* A ship's own lights, all 0 for as made: how far they have turned to red alert, and how
+	 * much of their power is lost, both 0 to 1.  It goes compartment by compartment, each a
+	 * stretch of compartment units along the mesh's x, and flickers as it goes, by lights_time
+	 * in seconds. */
+	float alert, power_lost, compartment, lights_time;
+
 	/* Keep this out of the shadow map.  A caster comparable in size to the whole
 	 * cascade is not a shadow, it is a wall: a planet left casting sweeps its edge
 	 * across the map and blacks out entire ships as the cascades move.  Bodies that

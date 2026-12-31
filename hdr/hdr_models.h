@@ -133,6 +133,10 @@ void hdr_models_set_system(const char *name, char rock);
 void hdr_models_load_some(void);
 int hdr_model_dress(struct hdr_drawable *d, const struct entity *e);
 
+/* Give D, made from E and dressed, that ship's lights as they are now: red, or failing.  Before its panes and
+ * parts are made from it. */
+void hdr_lights_dress(struct hdr_drawable *d, const struct entity_context *cx, const struct entity *e);
+
 /* Make GLASS the panes of D, once that is dressed.  Returns whether it has any. */
 int hdr_model_glass(struct hdr_drawable *glass, const struct hdr_drawable *d);
 

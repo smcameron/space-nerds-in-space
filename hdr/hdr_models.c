@@ -756,6 +756,8 @@ static struct ship_gone {
 	float thrust;			/* the game's thrust_size */
 	float power, throttle;		/* how hard its engines burn, and as its parts have it, which follow */
 	double parts_at;
+	float alert;			/* how far its lights have turned red */
+	double alert_at;
 } *ship_gone;			/* for each entity that may be a ship */
 static double now;
 
@@ -945,6 +947,31 @@ static void drive_parts(struct hdr_drive drive[HDR_NDRIVERS], int ship, const st
 		drive[HDR_DRIVE_CHARGE] = hdr_parts_charge(fmax(now - busy[i].fired_at, 0.0));
 	}
 	pthread_mutex_unlock(&busy_lock);
+}
+
+#define COMPARTMENTS 11.0f	/* along a ship, for its power to fail in */
+#define ALERT_TURNS 0.5		/* seconds for its lights to turn red */
+/* The share of its power with which a ship's lights begin to fail, and with which the last is out: a busy
+ * player's ship is often a little short, and that should not be seen. */
+#define POWER_FAILS 0.8f
+#define POWER_OUT 0.1f
+
+void hdr_lights_dress(struct hdr_drawable *d, const struct entity_context *cx, const struct entity *e)
+{
+	int ship = (int) (e - cx->entity_list);
+	struct ship_gone *g;
+	float turned;
+
+	if (ship < 0 || ship >= room_for_jets)
+		return;
+	g = &ship_gone[ship];
+	turned = (float) (fmin(now - g->alert_at, ALERT_TURNS) / ALERT_TURNS);
+	g->alert_at = now;
+	g->alert = clampf(g->alert + (e->red_alert ? turned : -turned), 0.0f, 1.0f);
+	d->alert = g->alert;
+	d->power_lost = clampf((POWER_FAILS - e->lights_power) / (POWER_FAILS - POWER_OUT), 0.0f, 1.0f);
+	d->compartment = 2.0f * d->m->radius / COMPARTMENTS;
+	d->lights_time = (float) fmod(now, 1000.0);
 }
 
 int hdr_model_parts(struct hdr_drawable *parts, int room, const struct hdr_drawable *d,

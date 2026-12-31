@@ -4052,6 +4052,8 @@ static void draw_one(const struct hdr_drawable *d)
 		}
 	}
 	glUniform1f(hdr_uniform(p, "u_Emission"), sf.emission);
+	glUniform4f(hdr_uniform(p, "u_Lights"), d->alert, d->power_lost,
+			d->compartment > 0.0f ? 1.0f / d->compartment : 0.0f, d->lights_time);
 	set_heat(p, &sf);
 	glUniform1f(hdr_uniform(p, "u_InShade"), sf.unshadowed ? d->in_shade : in_shade(d));
 	/* Planetshine, onto everything but planets.  See pbr_lit.shader. */

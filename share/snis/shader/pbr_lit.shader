@@ -160,6 +160,9 @@ uniform int u_UseSurfaceMaps;
 uniform sampler2D u_EmissionMap;
 uniform int u_HasEmissionMap;
 uniform float u_Emission;
+/* A ship's own lights: how far to red alert, how much power it has lost, compartments to a unit
+ * along the mesh's x, and the time in seconds; see hdr/hdr_scene.h. */
+uniform vec4 u_Lights;
 /* A hot thing's light in nits where it is hottest and where it is coolest, black if it is cold,
  * and the way from one to the other in the mesh's space, over its length squared. */
 uniform vec3 u_HeatNear, u_HeatFar, u_HeatFrom, u_HeatAlong;
@@ -644,6 +647,30 @@ void planet_detail(inout vec3 base, inout vec3 n, inout float rough)
 	n = normalize(n + wb);
 }
 
+#define FAILING 0.14	/* of the power's loss, the part each compartment flickers through */
+#define BULKHEAD 0.03	/* how sharply one compartment's light gives way to the next's */
+
+float compartment_power(float which)
+{
+	float h = fract(sin(which * 12.9898 + 4.1) * 43758.5453);
+	/* 1 while it has power still to lose, 0 when it is dark. */
+	float left = clamp((h * (1.0 - FAILING) + FAILING - u_Lights.y) / FAILING, 0.0, 1.0);
+	float now = fract(sin(which * 78.233 + floor(u_Lights.w * 16.0) * 37.719) * 24634.6345);
+
+	return left >= 1.0 ? 1.0 : left <= 0.0 ? 0.0 : now < left ? 0.35 + 0.65 * left : 0.04;
+}
+
+/* How much of its light a ship has at x, in compartments. */
+float power_at(float x)
+{
+	float into = fract(x), which = floor(x);
+
+	return mix(mix(compartment_power(which - 1.0), compartment_power(which),
+				smoothstep(-BULKHEAD, BULKHEAD, into)),
+			compartment_power(which + 1.0),
+			smoothstep(1.0 - BULKHEAD, 1.0 + BULKHEAD, into));
+}
+
 void main()
 {
 #ifdef LOD_FADE
@@ -973,6 +1000,10 @@ void main()
 		emitted = chroma * max(nits * falloff, floor_nits * shown);
 	}
 
+	if (u_Lights.y > 0.0)
+		emitted *= power_at(v_ObjectPos.x * u_Lights.z);
+	if (u_Lights.x > 0.0)
+		emitted = mix(emitted, dot(emitted, vec3(0.3, 0.5, 0.2)) * vec3(2.2, 0.1, 0.04), u_Lights.x);
 	if (u_HeatNear.r > 0.0) {
 		float cooled = clamp(dot(v_ObjectPos - u_HeatFrom, u_HeatAlong), 0.0, 1.0);
 

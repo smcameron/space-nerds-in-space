@@ -313,6 +313,7 @@ int hdr_render_entities(struct entity_context *cx)
 		hdr_sparks_dress_debris(d);
 		if (!hdr_model_dress(d, e))
 			continue;
+		hdr_lights_dress(d, cx, e);
 		shielded = hdr_shield_dress(&shell, d, e);
 		if (d->slide || textures_ready(d->material))
 			scene.ndrawables++;

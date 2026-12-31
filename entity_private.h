@@ -48,6 +48,8 @@ struct entity {
 	int entity_child_index; /* Index into cx->entity_child_list[] */
 	float in_shade;
 	int e_visible;
+	float lights_power; /* for the HDR renderer: how much of the power that its lights need it has, 0 to 1 */
+	int red_alert; /* likewise: whether they are red */
 	unsigned int variant; /* tells apart, for the HDR renderer, entities that share a mesh; 0 is none */
 	int no_cast_shadow; /* if set, this entity is not rendered into the shadow map */
 	unsigned char onscreen; /* if screen coords are valid */
