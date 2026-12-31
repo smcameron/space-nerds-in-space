@@ -39,6 +39,33 @@ struct material;
 #define HDR_EFFECT_GAME 1	/* one of today's game effects */
 #define HDR_EFFECT_WEAPON 2	/* one of today's weapons' sprites */
 
+/* A shield round a ship; see features/shield.  Its mesh has, for each vertex, the
+ * number of the panel it is part of in w, and its distances to that panel's sides in the tangent.
+ * Lengths are the mesh's. */
+#define HDR_SHIELD_MAX_PANELS 512		/* a multiple of 4 */
+#define HDR_SHIELD_MAX_HITS 12
+#define HDR_SHIELD_MAX_MOVED 128		/* panels, of a style whose parts move */
+struct hdr_shield {
+	int style;				/* enum shield_style, in shield_form.h */
+	float color[3];
+	float hit_color[3];			/* of the light of a hit: another when it is weak */
+	float pane_nits, edge_nits, hit_nits;
+	float strength;				/* 0 to 1 */
+	float rest;				/* how much shows where nothing hits it, 0 to 1 */
+	float time;				/* seconds, for what moves by itself */
+	float size;				/* the shell's radius */
+	float center[3];			/* and its middle, in the mesh's space */
+	int npanels;
+	float idle[HDR_SHIELD_MAX_PANELS];	/* how strong each panel is, 0 to 1 */
+	float panel[HDR_SHIELD_MAX_PANELS];	/* how much hits light it, 1 the one just hit */
+	int nmoved;				/* 0 if it has no moving parts */
+	float move[HDR_SHIELD_MAX_MOVED][3][4];	/* where each panel is, as a matrix's rows */
+	int nhits;
+	float hit[HDR_SHIELD_MAX_HITS][4];	/* where each hit is, and its age in seconds */
+	float power[HDR_SHIELD_MAX_HITS];	/* how hard it was, 0 to 1 */
+	float attended[HDR_SHIELD_MAX_HITS];	/* how much of its light newer hits leave it, 0 to 1 */
+};
+
 /* What a warp gate holds in its ring; see features/gate and pbr_gate.shader. */
 enum hdr_gate_kind {
 	HDR_GATE_SKY,		/* a hole with another system's sky in it */
@@ -131,6 +158,10 @@ struct hdr_drawable {
 	/* The same mesh made to shed its detail smoothly, which draws it in
 	 * place of m and lods unless lod_slide is off; NULL for none.  See mesh_slide.h. */
 	struct mesh_slide *slide;
+
+	/* A shield's shell, which draws the drawable as one; NULL for anything
+	 * else. */
+	const struct hdr_shield *shield;
 
 	/* A warp gate's window, on a square 2 across; NULL for anything else. */
 	const struct hdr_gate *gate;

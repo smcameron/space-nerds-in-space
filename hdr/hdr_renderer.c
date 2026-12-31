@@ -93,6 +93,7 @@ static struct hdr_program fade_program;
 static struct hdr_program glass_program;
 static struct hdr_program jet_program;	/* the races' own exhausts; pbr_jet */
 static struct mesh *jet_box;
+static struct hdr_program shell_program;	/* a shield's panels; pbr_shield */
 static struct hdr_program gate_program;		/* the way through a warp gate; pbr_gate */
 static float lod_fade;		/* draw_one()'s u_LodFade; 0 for none */
 /* A mesh whose vertices slide together as it shrinks, instead: pbr_lit built with SLIDE. */
@@ -699,6 +700,12 @@ static void smaa_pass(struct hdr_program *prog, GLuint fbo, int x, int y, const 
 	glActiveTexture(GL_TEXTURE0);
 }
 
+#define STRING_(x) #x
+#define STRING(x) STRING_(x)
+#define SHIELD_DEFINES "#define MAX_PANELS " STRING(HDR_SHIELD_MAX_PANELS) "\n" \
+			"#define MAX_HITS " STRING(HDR_SHIELD_MAX_HITS) "\n" \
+			"#define MAX_MOVED " STRING(HDR_SHIELD_MAX_MOVED) "\n"
+
 static int load_programs(void)
 {
 	if (hdr_program_load(&lit_program, "pbr_lit",
@@ -754,6 +761,8 @@ static int load_programs(void)
 	if (!jet_box)
 		return -1;
 	if (hdr_program_load(&gate_program, "pbr_gate", NULL, "") != 0)
+		return -1;
+	if (hdr_program_load(&shell_program, "pbr_shield", NULL, SHIELD_DEFINES) != 0)
 		return -1;
 	if (hdr_program_load(&particle_program, "pbr_particle", NULL, "") != 0)
 		return -1;
@@ -3599,6 +3608,46 @@ static void draw_lines(const struct hdr_drawable *d)
 	glBindVertexArray(0);
 }
 
+/* A shield's shell; see pbr_shield.shader. */
+static void draw_shell(const struct hdr_drawable *d)
+{
+	const struct hdr_shield *s = d->shield;
+	struct hdr_program *p = &shell_program;
+	struct mat44 model;
+	struct mat44d md;
+
+	model_matrix_d(d, &model, &md);
+	effect_matrices(p, &model);
+	glUniform3f(hdr_uniform(p, "u_EyePos"), eye_pos.v.x, eye_pos.v.y, eye_pos.v.z);
+	glUniform3f(hdr_uniform(p, "u_LightPos"), light_pos.v.x, light_pos.v.y, light_pos.v.z);
+	glUniform3fv(hdr_uniform(p, "u_SunIlluminance"), 1, sun_illuminance);
+	glUniform1f(hdr_uniform(p, "u_SkyScale"), sky_light);
+	effect_texture(p, GL_TEXTURE_CUBE_MAP, prefiltered, "u_Sky", 0);
+	glUniform1i(hdr_uniform(p, "u_HasSky"), ibl_source != 0 && settings->ibl);
+	glUniform1i(hdr_uniform(p, "u_Style"), s->style);
+	glUniform1f(hdr_uniform(p, "u_Strength"), s->strength);
+	glUniform1f(hdr_uniform(p, "u_Rest"), s->rest);
+	glUniform1f(hdr_uniform(p, "u_Time"), s->time);
+	glUniform3fv(hdr_uniform(p, "u_Color"), 1, s->color);
+	glUniform3fv(hdr_uniform(p, "u_HitColor"), 1, s->hit_color);
+	glUniform1f(hdr_uniform(p, "u_PaneNits"), s->pane_nits);
+	glUniform1f(hdr_uniform(p, "u_EdgeNits"), s->edge_nits);
+	glUniform1f(hdr_uniform(p, "u_HitNits"), s->hit_nits);
+	glUniform1f(hdr_uniform(p, "u_Size"), s->size);
+	glUniform3fv(hdr_uniform(p, "u_Center"), 1, s->center);
+	glUniform4fv(hdr_uniform(p, "u_Idle"), (s->npanels + 3) / 4, s->idle);
+	glUniform4fv(hdr_uniform(p, "u_Panel"), (s->npanels + 3) / 4, s->panel);
+	if (s->nmoved)
+		glUniform4fv(hdr_uniform(p, "u_Move"), 3 * s->nmoved, &s->move[0][0][0]);
+	glUniform1i(hdr_uniform(p, "u_NHits"), s->nhits);
+	if (s->nhits) {
+		glUniform4fv(hdr_uniform(p, "u_Hit"), s->nhits, &s->hit[0][0]);
+		glUniform1fv(hdr_uniform(p, "u_Power"), s->nhits, s->power);
+		glUniform1fv(hdr_uniform(p, "u_Attended"), s->nhits, s->attended);
+	}
+	effect_draw(p, mesh_gl(d->m));
+}
+
 /* What a warp gate holds in its ring; see pbr_gate.shader. */
 static void draw_gate(const struct hdr_drawable *d)
 {
@@ -3633,6 +3682,10 @@ static void draw_one(const struct hdr_drawable *d)
 		return;
 	if (d->m->geometry_mode == MESH_GEOMETRY_LINES || d->m->geometry_mode == MESH_GEOMETRY_POINTS) {
 		draw_lines(d);
+		return;
+	}
+	if (d->shield) {
+		draw_shell(d);
 		return;
 	}
 	if (d->material && d->material->type == MATERIAL_PLANETARY_RING_DUST) {
@@ -3945,7 +3998,7 @@ static void draw_one(const struct hdr_drawable *d)
 
 static int is_translucent(const struct hdr_drawable *d)
 {
-	return d->alpha < 1.0f || d->gate || d->streak ||
+	return d->alpha < 1.0f || d->shield || d->gate || d->streak ||
 		(d->material && (d->material->type == MATERIAL_ATMOSPHERE ||
 		d->material->type == MATERIAL_BLACK_HOLE ||
 		d->material->type == MATERIAL_TEXTURED_PARTICLE ||
@@ -4530,6 +4583,7 @@ void hdr_renderer_reload_shaders(void)
 	hdr_program_reload(&black_hole_program);
 	hdr_program_reload(&clouds_program);
 	hdr_program_reload(&jet_program);
+	hdr_program_reload(&shell_program);
 	hdr_program_reload(&gate_program);
 	hdr_program_reload(&particle_program);
 	hdr_program_reload(&sprite_program);
