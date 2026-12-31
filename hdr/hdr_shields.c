@@ -42,6 +42,7 @@
 #include "hdr_shield_form.h"
 #include "hdr_shield_motion.h"
 #include "hdr_shields.h"
+#include "hdr_hull_leaks.h"
 
 #define MAX_SHELLS 64		/* shapes of ship */
 #define MAX_STRUCK 48		/* ships lit at once */
@@ -132,6 +133,9 @@ static double now;
 
 /* How far each lights a shield, 0 to 1. */
 static const float power_of[] = { [HDR_HIT_BOLT] = 0.25f, [HDR_HIT_BEAM] = 0.5f, [HDR_HIT_TORPEDO] = 1.0f };
+
+/* And how big a hole each makes in a bare hull, to a torpedo's. */
+static const float hole_of[] = { [HDR_HIT_BOLT] = 0.25f, [HDR_HIT_BEAM] = 0.4f, [HDR_HIT_TORPEDO] = 1.0f };
 
 static double clock_now(void)
 {
@@ -765,8 +769,11 @@ int hdr_shields_bare_hits(struct hdr_bare_hit *hit, int max)
 
 			if (age < 0.0 || age > HULL_HIT_LIFE)
 				continue;
-			if (!k->placed && (k->kind != HDR_HIT_BEAM || age > BEAM_WAITS))
+			if (!k->placed && (k->kind != HDR_HIT_BEAM || age > BEAM_WAITS)) {
 				place_strike(s->shell, k);
+				if (k->placed > 0)
+					hdr_hull_leak_open(s->e, &k->at, &k->normal, hole_of[k->kind]);
+			}
 			if (k->placed <= 0)
 				continue;
 			hit[n].kind = k->kind;

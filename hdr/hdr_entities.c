@@ -46,6 +46,7 @@
 #include "hdr_shots.h"
 #include "hdr_shields.h"
 #include "hdr_hull_hits.h"
+#include "hdr_hull_leaks.h"
 #include "hdr_sparks.h"
 #include "hdr_entities.h"
 
@@ -153,7 +154,8 @@ static int is_planets_air(const struct entity *e)
 
 /* That are not made of an entity. */
 #define PARTS_DRAWABLES 1024
-#define EXTRA_DRAWABLES (HDR_SHOTS_MAX_DRAWABLES + HDR_HULL_HITS_MAX_DRAWABLES + HDR_SPARKS_MAX_DRAWABLES)
+#define EXTRA_DRAWABLES (HDR_SHOTS_MAX_DRAWABLES + HDR_HULL_HITS_MAX_DRAWABLES + \
+				HDR_HULL_LEAKS_MAX_DRAWABLES + HDR_SPARKS_MAX_DRAWABLES)
 
 /* The game's own shield effect, a ball and the glow round it, on something whose shield hdr_shields.c
  * draws: the game gives the ball a variant to say so.  Not when seen from inside, though, as our own is:
@@ -284,6 +286,7 @@ int hdr_render_entities(struct entity_context *cx)
 	hdr_jets_begin(cx->maxobjs);
 	hdr_shots_begin();
 	hdr_shields_begin();
+	hdr_hull_leaks_begin();
 	hdr_sparks_begin(cx->maxobjs);
 	for (i = 0; i < n; i++) {
 		struct entity *e = &cx->entity_list[cx->near_to_far_entity_depth[i]];
@@ -314,6 +317,7 @@ int hdr_render_entities(struct entity_context *cx)
 		if (!hdr_model_dress(d, e))
 			continue;
 		hdr_lights_dress(d, cx, e);
+		hdr_hull_leaks_ship(d, e);
 		shielded = hdr_shield_dress(&shell, d, e);
 		if (d->slide || textures_ready(d->material))
 			scene.ndrawables++;
@@ -351,6 +355,7 @@ int hdr_render_entities(struct entity_context *cx)
 	graph_dev_begin_other_renderer(&target.fbo, &target.x, &target.y, &target.width, &target.height);
 	hdr_shots_add(&scene, target.width, target.height);
 	hdr_hull_hits_add(&scene);
+	hdr_hull_leaks_add(&scene);
 	hdr_sparks_add(&scene, target.height);
 	hdr_models_load_some();
 	if (!sky_tried)
