@@ -29,9 +29,11 @@ struct thrust_attachment_point;
 /* Detailed models with physically based maps, which the HDR renderer draws in place of the game's.
  *
  * hdr_models.txt, in the asset directory, lists them, a line each: the name of one of the game's
- * model files, and the start of the names of the files that take its place, in the asset directory:
+ * model files; the start of the names of the files that take its place, in the asset directory;
+ * and what its engines give out, "game", or no word, for the game's own plume, or one of the races'
+ * jets, with how wide the outlet is for its height if it is not round:
  *
- *	destroyer.stl pbr/destroyer/destroyer
+ *	destroyer.stl pbr/destroyer/destroyer blade:1.25
  *
  * That is pbr/destroyer/destroyer.slide, the mesh, which make_slide_mesh makes, facing along x in
  * the game's own units: ship_types.txt's turns and scaling, and the halving that every ship gets,
@@ -69,5 +71,10 @@ int hdr_model_dress(struct hdr_drawable *d);	/* 0 if it is not to be drawn */
 
 /* Make GLASS the panes of D, once that is dressed.  Returns whether it has any. */
 int hdr_model_glass(struct hdr_drawable *glass, const struct hdr_drawable *d);
+
+/* The jets of the ships of races that have their own: once a frame, how many entities there may be;
+ * and then D, made from E, if it is the plume of such a ship. */
+void hdr_jets_begin(int max_entities);
+void hdr_jet_dress(struct hdr_drawable *d, const struct entity_context *cx, const struct entity *e);
 
 #endif

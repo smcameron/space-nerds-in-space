@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 
 #include "quat.h"
 #include "matrix.h"
@@ -36,6 +37,7 @@
 #include "stl_parser.h"
 #include "entity.h"
 #include "snis_alloc.h"
+#include "entity_private.h"
 #include "hdr_material.h"
 #include "hdr_scene.h"
 #include "hdr_ktx2.h"
@@ -52,6 +54,8 @@ static struct hdr_model {
 	char prefix[PATH_MAX];		/* ours */
 	char part[32];			/* of them, or "" for the whole */
 	const struct mesh *game_mesh;	/* NULL until the game has read it */
+	int jet;			/* enum hdr_jet_kind */
+	float jet_wide;
 	struct thrust_attachment_point *ports;
 	enum model_state state;
 	int step;			/* of loading it */
@@ -87,10 +91,50 @@ static const struct map {
 };
 #define NMAPS ((int) (sizeof(maps) / sizeof(maps[0])))
 
+/* As the labs have them: how long each is, of the game's plume, and how many times a second what
+ * comes out is all gone and new, idling and at full thrust. */
+static const struct jet_kind {
+	const char *name;
+	float length, idle_rate, full_rate;
+} jet_kind[HDR_JET_NKINDS] = {
+	[HDR_JET_GAME] = { "game", 1.0f, 0.0f, 0.0f },
+	[HDR_JET_FLAME] = { "flame", 1.05f, 1.2f, 2.6f },
+	[HDR_JET_BLADE] = { "blade", 1.0f, 2.4f, 5.0f },
+	[HDR_JET_PULSE] = { "pulse", 1.1f, 1.25f, 1.25f },
+	[HDR_JET_VEIL] = { "veil", 0.26f, 0.91f, 0.91f },
+	[HDR_JET_GLOW] = { "glow", 0.36f, 0.25f, 0.6f },
+	[HDR_JET_RINGS] = { "rings", 0.50f, 0.22f, 0.55f },
+	[HDR_JET_EMBERS] = { "embers", 0.55f, 0.25f, 0.7f },
+	[HDR_JET_STREAM] = { "stream", 1.25f, 2.2f, 4.5f },
+	[HDR_JET_TORCH] = { "torch", 1.12f, 3.0f, 6.0f },
+	[HDR_JET_LANCE] = { "lance", 1.25f, 3.0f, 6.0f },
+};
+
+/* "KIND" or "KIND:WIDE" */
+static void read_jet(struct hdr_model *h, const char *text)
+{
+	char word[32], *colon;
+	int i;
+
+	snprintf(word, sizeof(word), "%s", text);
+	colon = strchr(word, ':');
+	h->jet = HDR_JET_GAME;
+	h->jet_wide = colon ? (float) atof(colon + 1) : 1.0f;
+	if (colon)
+		*colon = '\0';
+	for (i = 0; i < HDR_JET_NKINDS; i++)
+		if (strcmp(jet_kind[i].name, word) == 0) {
+			h->jet = i;
+			return;
+		}
+	fprintf(stderr, "hdr_models: no jet is called %s\n", word);
+}
+
 void hdr_models_read_list(const char *asset_dir)
 {
-	char path[PATH_MAX + 32], line[1024], file[64], prefix[512];
+	char path[PATH_MAX + 32], line[1024], file[64], prefix[512], jet[32];
 	char *plus;
+	int n;
 	FILE *f;
 
 	nmodels = 0;
@@ -103,7 +147,8 @@ void hdr_models_read_list(const char *asset_dir)
 
 		if (line[0] == '#')
 			continue;
-		if (sscanf(line, "%63s %511s", file, prefix) != 2)
+		n = sscanf(line, "%63s %511s %31s", file, prefix, jet);
+		if (n < 2)
 			continue;
 		memset(h, 0, sizeof(*h));
 		snprintf(h->file, sizeof(h->file), "%s", file);
@@ -118,6 +163,7 @@ void hdr_models_read_list(const char *asset_dir)
 			snprintf(h->part, sizeof(h->part), "-%s", plus + 1);
 			*plus = '\0';
 		}
+		read_jet(h, n == 3 ? jet : "game");
 		snprintf(path, sizeof(path), "%s-ports.h", h->prefix);
 		h->ports = read_thrust_attachments(path, 1.0f);
 		nmodels++;
@@ -146,6 +192,8 @@ void hdr_model_attach(const struct mesh *m, const char *file)
 			memcpy(h->prefix, model[i].prefix, sizeof(h->prefix));
 			memcpy(h->part, model[i].part, sizeof(h->part));
 			h->state = model[i].state;
+			h->jet = model[i].jet;
+			h->jet_wide = model[i].jet_wide;
 			h->ports = model[i].ports;
 			h->game_mesh = m;
 			return;
@@ -369,4 +417,87 @@ int hdr_model_glass(struct hdr_drawable *glass, const struct hdr_drawable *d)
 		return 1;
 	}
 	return 0;
+}
+
+/* The game's plume before it is stretched, as snis_client makes it: init_exhaust_cone_mesh(). */
+#define PLUME_LENGTH 18.0f
+#define PLUME_NOZZLE 1.3f
+
+#define THRUST_LEAST 0.7f	/* the game's thrust_size, idling and at the most */
+#define THRUST_MOST 3.5f
+#define GLOW_THRUST 1.6f	/* a glow is always about as long as the plume is at this */
+
+static struct hdr_jet *jet;
+static int njets, room_for_jets;
+static struct ship_gone {
+	double gone, at;	/* how many lives of what comes out have gone by, and when that was */
+} *ship_gone;			/* for each entity that may be a ship */
+static double now;
+
+void hdr_jets_begin(int max_entities)
+{
+	struct timespec t;
+
+	njets = 0;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	now = (double) t.tv_sec + 1e-9 * (double) t.tv_nsec;
+	if (max_entities <= room_for_jets)
+		return;
+	free(jet);
+	free(ship_gone);
+	jet = calloc(max_entities, sizeof(*jet));
+	ship_gone = calloc(max_entities, sizeof(*ship_gone));
+	room_for_jets = jet && ship_gone ? max_entities : 0;
+}
+
+/* The labs' shorter plumes, as the jets were judged with, of the cone's own length. */
+#define SHORT_LEAST 0.60f
+#define SHORT_MOST 1.25f
+
+static float stretch(float thrust)
+{
+	if (thrust < THRUST_LEAST)
+		return thrust * SHORT_LEAST / THRUST_LEAST;
+	return SHORT_LEAST + (SHORT_MOST - SHORT_LEAST) * (1.0f - expf(THRUST_LEAST - thrust));
+}
+
+void hdr_jet_dress(struct hdr_drawable *d, const struct entity_context *cx, const struct entity *e)
+{
+	const struct jet_kind *k;
+	const struct hdr_model *h;
+	struct ship_gone *g;
+	struct hdr_jet *j;
+	float thrust;
+	int ship;
+
+	if (!e->parent || !d->material || d->material->type != MATERIAL_EXHAUST_PLUME || njets >= room_for_jets)
+		return;
+	h = lookup(e->parent->m);
+	ship = (int) (e->parent - cx->entity_list);
+	if (!h || h->jet == HDR_JET_GAME || ship < 0 || ship >= room_for_jets || e->scale.v.y <= 0.0f)
+		return;
+	k = &jet_kind[h->jet];
+	thrust = e->scale.v.x / e->scale.v.y;
+	j = &jet[njets++];
+	memset(j, 0, sizeof(*j));
+	j->kind = h->jet;
+	j->unit = PLUME_NOZZLE;
+	j->power = clampf((thrust - THRUST_LEAST) / (THRUST_MOST - THRUST_LEAST), 0.0f, 1.0f);
+	j->length = PLUME_LENGTH / PLUME_NOZZLE * k->length *
+			(h->jet == HDR_JET_GLOW ? stretch(GLOW_THRUST) * (1.0f + 0.12f * j->power) :
+				stretch(thrust));
+	j->wide = h->jet_wide;
+	j->time = (float) fmod(now, 1000.0);
+	g = &ship_gone[ship];	/* all a ship's engines together */
+	if (g->at != now) {
+		g->gone = fmod(g->gone + fmin(now - g->at, 1.0) *
+				(k->idle_rate + (k->full_rate - k->idle_rate) * j->power), 1024.0);
+		g->at = now;
+	}
+	j->gone = (float) g->gone;
+	j->seed = 17.0f * (float) (ship % 64) + 0.37f * (float) ((e - cx->entity_list) % 64);
+	d->jet = j;
+	d->scale = e->scale.v.y;
+	memset(&d->nscale, 0, sizeof(d->nscale));
+	d->no_cast_shadow = 1;
 }

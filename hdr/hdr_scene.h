@@ -55,6 +55,34 @@ struct hdr_gate {
 	float nits;
 };
 
+/* An engine's exhaust in a race's own style; see features/thrust and
+ * pbr_jet.shader.  Lengths are in half the outlet's height. */
+enum hdr_jet_kind {
+	HDR_JET_GAME,		/* the game's own plume, a coherent blue jet */
+	HDR_JET_FLAME,		/* loose, torn, red and orange fire */
+	HDR_JET_BLADE,		/* a flat sheet from a slot, yellow to red */
+	HDR_JET_PULSE,		/* puffs of steam, one for each beat */
+	HDR_JET_VEIL,		/* a hollow skirt of steam from all round a rim */
+	HDR_JET_GLOW,		/* a soft gold light behind the outlet, no flame */
+	HDR_JET_RINGS,		/* rings of that light let go astern, one after another */
+	HDR_JET_EMBERS,		/* a drift of slow sparks in a faint glow */
+	HDR_JET_STREAM,		/* a steady blue stream that thins away to nothing */
+	HDR_JET_TORCH,		/* the same drawn to a cone, crossed by shocks, that flickers */
+	HDR_JET_LANCE,		/* a torch pinched to a long needle */
+	HDR_JET_NKINDS
+};
+
+struct hdr_jet {
+	int kind;		/* enum hdr_jet_kind */
+	float length;
+	float power;		/* how hard they run, 0 to 1 */
+	float wide;		/* the outlet's width over its height */
+	float unit;		/* half its height, in the drawable's mesh's units */
+	float time;		/* seconds */
+	float gone;		/* how many lives of what comes out have gone by */
+	float seed;		/* apart from its neighbours */
+};
+
 struct mesh_slide;
 struct hdr_drawable {
 	struct mesh *m;
@@ -97,6 +125,10 @@ struct hdr_drawable {
 
 	/* A warp gate's window, on a square 2 across; NULL for anything else. */
 	const struct hdr_gate *gate;
+
+	/* An exhaust drawn as one of the races' own, in place of m, which is the
+	 * game's plume and what the others draw; NULL for anything else. */
+	const struct hdr_jet *jet;
 
 	/* A second light, from something in the scene that is not the star: where it is, its colour
 	 * times its intensity, zero for none, and how far it wraps round, 0 an ordinary hard

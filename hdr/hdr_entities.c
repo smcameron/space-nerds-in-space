@@ -256,6 +256,7 @@ int hdr_render_entities(struct entity_context *cx)
 	vec3_init(&scene.light_pos, cx->light.m[0] - c->x, cx->light.m[1] - c->y, cx->light.m[2] - c->z);
 	scene.star_radius = 0.0f;
 	scene.ndrawables = 0;
+	hdr_jets_begin(cx->maxobjs);
 	for (i = 0; i < n; i++) {
 		struct entity *e = &cx->entity_list[cx->near_to_far_entity_depth[i]];
 		struct hdr_drawable *d = &scene.drawable[scene.ndrawables];
@@ -271,6 +272,7 @@ int hdr_render_entities(struct entity_context *cx)
 			}
 			continue;	/* the sky has the star's disc in it */
 		}
+		hdr_jet_dress(d, cx, e);
 		if (!hdr_model_dress(d))
 			continue;
 		if (d->slide || textures_ready(d->material))

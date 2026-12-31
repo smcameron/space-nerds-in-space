@@ -91,6 +91,8 @@ static struct hdr_program wreck_program;
 static struct hdr_program fade_program;
 /* A window's panes: pbr_lit built with GLASS, which has a second output for the light let through. */
 static struct hdr_program glass_program;
+static struct hdr_program jet_program;	/* the races' own exhausts; pbr_jet */
+static struct mesh *jet_box;
 static struct hdr_program gate_program;		/* the way through a warp gate; pbr_gate */
 static float lod_fade;		/* draw_one()'s u_LodFade; 0 for none */
 /* A mesh whose vertices slide together as it shrinks, instead: pbr_lit built with SLIDE. */
@@ -745,6 +747,11 @@ static int load_programs(void)
 	if (hdr_program_load(&ring_program, "pbr_ring", NULL, "") != 0)
 		return -1;
 	if (smaa_init() != 0)
+		return -1;
+	if (hdr_program_load(&jet_program, "pbr_jet", NULL, "") != 0)
+		return -1;
+	jet_box = mesh_unit_cube(1);
+	if (!jet_box)
 		return -1;
 	if (hdr_program_load(&gate_program, "pbr_gate", NULL, "") != 0)
 		return -1;
@@ -2943,6 +2950,42 @@ static void draw_plume(const struct gl_mesh *g, const struct material *m,
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 }
 
+/* One of the races' own exhausts, a volume marched through inside a box: see pbr_jet.shader.  The
+ * box's far faces are drawn, so that it is there from within too; the shader gives the depth. */
+static void draw_jet(const struct hdr_drawable *d)
+{
+	const struct hdr_jet *j = d->jet;
+	struct hdr_program *p = &jet_program;
+	const struct gl_mesh *g = mesh_gl(jet_box);
+	struct mat44 model, mv, mvp;
+
+	if (!g)
+		return;
+	hdr_mat44_from_quat_pos(&model, &d->orientation, &d->pos, d->scale * j->unit);
+	mat44_product(&view_matrix, &model, &mv);
+	mat44_product(&proj_matrix, &mv, &mvp);
+	glUseProgram(p->id);
+	glUniformMatrix4fv(hdr_uniform(p, "u_MVP"), 1, GL_FALSE, &mvp.m[0][0]);
+	glUniformMatrix4fv(hdr_uniform(p, "u_MV"), 1, GL_FALSE, &mv.m[0][0]);
+	glUniform1f(hdr_uniform(p, "u_Nits"), settings->plume_nits);
+	glUniform1f(hdr_uniform(p, "u_Exposure"), exposure);
+	glUniform1i(hdr_uniform(p, "u_Kind"), j->kind);
+	glUniform1f(hdr_uniform(p, "u_Length"), j->length);
+	glUniform1f(hdr_uniform(p, "u_Power"), j->power);
+	glUniform1f(hdr_uniform(p, "u_Wide"), j->wide);
+	glUniform1f(hdr_uniform(p, "u_Time"), j->time);
+	glUniform1f(hdr_uniform(p, "u_Gone"), j->gone);
+	glUniform1f(hdr_uniform(p, "u_Seed"), j->seed);
+	glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+	glCullFace(GL_FRONT);
+	glBindVertexArray(shared_vao);
+	bind_attributes(p, g);
+	glDrawArrays(GL_TRIANGLES, 0, g->nvertices);
+	glBindVertexArray(0);
+	glCullFace(GL_BACK);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
 /* ------------------------------------------------------------------------ a ship's death
  *
  * The game's shaders for it -- shrapnel, particles (smoke, flame and sparks) and explosion (the
@@ -3580,6 +3623,10 @@ static void draw_one(const struct hdr_drawable *d)
 	}
 	if (d->gate) {
 		draw_gate(d);
+		return;
+	}
+	if (d->jet) {
+		draw_jet(d);
 		return;
 	}
 	if (d->material && d->material->type == MATERIAL_TEXTURED_PARTICLE) {
@@ -4459,6 +4506,7 @@ void hdr_renderer_reload_shaders(void)
 	hdr_program_reload(&ring_program);
 	hdr_program_reload(&black_hole_program);
 	hdr_program_reload(&clouds_program);
+	hdr_program_reload(&jet_program);
 	hdr_program_reload(&gate_program);
 	hdr_program_reload(&particle_program);
 	hdr_program_reload(&sprite_program);

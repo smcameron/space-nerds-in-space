@@ -185,6 +185,7 @@ validate_hdr "" pbr_ring_shadow.glsl pbr_atmosphere.shader
 validate_hdr "" pbr_black_hole.shader
 validate_hdr "" pbr_sun_transmittance.glsl pbr_clouds.shader
 validate_hdr "" pbr_ring.shader
+validate_hdr "" pbr_jet.shader
 validate_hdr "" pbr_gate.shader
 validate_hdr "" pbr_particle.shader
 validate_hdr "" pbr_line.shader
