@@ -28539,7 +28539,9 @@ static int load_per_solarsystem_textures(void)
 			solarsystem_name, solarsystem_assets->skybox_prefix);
 	else
 		snprintf(path, sizeof(path), "textures/%s", lua_skybox_prefix);
+	graph_dev_load_textures_on_demand(use_hdr); /* it may have a sky of its own */
 	load_skybox_textures(path);
+	graph_dev_load_textures_on_demand(0);
 #ifndef USE_GLES
 	if (!lua_skybox_prefix && solarsystem_assets->hdr_skybox) {
 		snprintf(path, sizeof(path), "%s/solarsystems/%s/%s", asset_dir, solarsystem_name,
@@ -29803,7 +29805,12 @@ static struct mesh *snis_read_model(char *directory, char *filename)
 	}
 
 	snprintf(path, sizeof(path), "%s/models/%s", directory, filename);
+#ifndef USE_GLES
+	/* The HDR renderer has textures of its own for these. */
+	graph_dev_load_textures_on_demand(use_hdr && hdr_model_replaces(filename));
+#endif
 	m = read_mesh(replacement_asset_lookup(path, &replacement_assets));
+	graph_dev_load_textures_on_demand(0);
 	if (!m) {
 		printf("Failed to read model from file '%s'\n", path);
 		printf("Assume form of . . . A SPHERICAL COW!\n");

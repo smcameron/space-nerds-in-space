@@ -269,6 +269,9 @@ extern void graph_dev_set_planetary_ring_fade(float near_dist, float far_dist);
 extern void graph_dev_set_error_texture(const char *error_texture_png);
 extern void graph_dev_set_no_texture_mode(void);
 
+/* Textures asked for while this is on are not loaded until graph_dev_texture_ready(), or
+ * graph_dev_textures_ready(), is first asked about them, which drawing with them does. */
+extern void graph_dev_load_textures_on_demand(int on);
 extern int graph_dev_texture_ready(int i);
 extern int graph_dev_textures_ready(int *i);
 

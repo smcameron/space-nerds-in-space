@@ -90,7 +90,7 @@ static unsigned int sky_to_draw(void)
 	return sky_cubemap ? sky_cubemap : graph_dev_skybox_texture();
 }
 
-/* Is the texture this material cannot be drawn without loaded yet? */
+/* Are the textures this material cannot be drawn without loaded yet? */
 static int textures_ready(const struct material *m)
 {
 	int i, id = 0;
@@ -99,8 +99,8 @@ static int textures_ready(const struct material *m)
 		return 1;
 	switch (m->type) {
 	case MATERIAL_TEXTURE_MAPPED:
-		id = m->texture_mapped.texture_id;
-		break;
+		return graph_dev_textures_ready((int []) { m->texture_mapped.texture_id,
+				m->texture_mapped.emit_texture_id, m->texture_mapped.normalmap_id, -1 });
 	case MATERIAL_TEXTURE_MAPPED_UNLIT:
 		id = m->texture_mapped_unlit.texture_id;
 		break;

@@ -69,6 +69,7 @@ struct texture_loading_status {
 	GLuint texture_id;
 	unsigned char finished_loading;
 	unsigned char in_use;
+	struct graph_dev_image_load_request *held;	/* until the texture is first asked for, or NULL */
 };
 static struct texture_loading_status texture_load_status[MAX_LOADED_TEXTURES] = { 0 };
 pthread_mutex_t finished_loading_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -80,6 +81,9 @@ static int no_texture_mode;
 
 int nloaded_cubemap_textures;
 struct loaded_cubemap_texture loaded_cubemap_textures[MAX_LOADED_CUBEMAP_TEXTURES];
+
+/* Hold new requests back until graph_dev_texture_ready() is asked about their textures? */
+static int load_on_demand;
 
 /* return true if a texture is finished loading. finished_loading_mutex must be held. */
 static int texture_finished_loading(GLuint texture_name)
@@ -134,6 +138,8 @@ static void mark_texture_load_unused(GLuint texture_name)
 			texture_load_status[i].in_use = 0;
 			texture_load_status[i].texture_id = -1;
 			texture_load_status[i].finished_loading = 0;
+			graph_dev_free_image_load_request(texture_load_status[i].held);
+			texture_load_status[i].held = NULL;
 			break;
 		}
 	}
@@ -205,6 +211,69 @@ static void enqueue_image_load_completion(struct graph_dev_image_load_request *r
 	PROFILE_ZONE_START("enqueue_image_load_completion");
 	work_queue_enqueue(loaded_images_wq, r);
 	PROFILE_ZONE_END();
+}
+
+void graph_dev_load_textures_on_demand(int on)
+{
+	load_on_demand = on;
+}
+
+/* Queue up a request to load a texture, or keep it until the texture is first asked for. */
+static void submit_image_load_request(struct graph_dev_image_load_request *r)
+{
+	int i;
+
+	if (load_on_demand) {
+		pthread_mutex_lock(&finished_loading_mutex);
+		for (i = 0; i < MAX_LOADED_TEXTURES; i++) {
+			if (texture_load_status[i].in_use &&
+					texture_load_status[i].texture_id == (GLuint) r->texture_id) {
+				texture_load_status[i].held = r;
+				pthread_mutex_unlock(&finished_loading_mutex);
+				return;
+			}
+		}
+		pthread_mutex_unlock(&finished_loading_mutex);
+	}
+	enqueue_image_load_request(r);
+}
+
+/* The texture of a request still held back for these files, or 0.  finished_loading_mutex must be held. */
+static GLuint held_texture(int request_type, int is_inside, const char * const filename[], int nfiles)
+{
+	int i, j;
+
+	for (i = 0; i < MAX_LOADED_TEXTURES; i++) {
+		struct graph_dev_image_load_request *r = texture_load_status[i].held;
+
+		if (!r || (int) r->request_type != request_type || r->is_inside != is_inside)
+			continue;
+		for (j = 0; j < nfiles; j++)
+			if (strcmp(filename[j], r->filename[j]) != 0)
+				break;
+		if (j == nfiles)
+			return texture_load_status[i].texture_id;
+	}
+	return 0;
+}
+
+/* Something wants to draw with this texture: if its request was held back, queue it up now. */
+static void texture_is_wanted(GLuint texture_name)
+{
+	struct graph_dev_image_load_request *r = NULL;
+	int i;
+
+	pthread_mutex_lock(&finished_loading_mutex);
+	for (i = 0; i < MAX_LOADED_TEXTURES; i++) {
+		if (texture_load_status[i].in_use && texture_load_status[i].texture_id == texture_name) {
+			r = texture_load_status[i].held;
+			texture_load_status[i].held = NULL;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&finished_loading_mutex);
+	if (r)
+		enqueue_image_load_request(r);
 }
 
 static void process_image_load_request_normal(struct graph_dev_image_load_request *r)
@@ -555,22 +624,20 @@ int graph_dev_texture_ready(int i)
 	pthread_mutex_lock(&finished_loading_mutex);
 	int x = texture_finished_loading(i);
 	pthread_mutex_unlock(&finished_loading_mutex);
+	if (!x)
+		texture_is_wanted(i);
 	return x;
 }
 
 int graph_dev_textures_ready(int *tids)
 {
-	pthread_mutex_lock(&finished_loading_mutex);
-	for (int i = 0; tids[i] != -1; i++) {
-		if (tids[i] == 0)
-			continue;
-		if (!texture_finished_loading(tids[i])) {
-			pthread_mutex_unlock(&finished_loading_mutex);
-			return 0;
-		}
-	}
-	pthread_mutex_unlock(&finished_loading_mutex);
-	return 1;
+	int ready = 1;
+
+	/* Ask about them all, so that they all load at once. */
+	for (int i = 0; tids[i] != -1; i++)
+		if (!graph_dev_texture_ready(tids[i]))
+			ready = 0;
+	return ready;
 }
 
 /* Enqueue request to load a texture.  The texture will be loaded in another thread,
@@ -591,6 +658,12 @@ static unsigned int graph_dev_load_texture_helper(const char *filename, int line
 			pthread_mutex_unlock(&finished_loading_mutex);
 			return tid;
 		}
+	}
+
+	texture_id = held_texture(GRAPH_DEV_IMAGE_LOAD, 0, &filename, 1);
+	if (texture_id) {
+		pthread_mutex_unlock(&finished_loading_mutex);
+		return texture_id;
 	}
 
 	/* See if we can re-use an expired texture id (not the actual texture_name though) */
@@ -616,6 +689,8 @@ static unsigned int graph_dev_load_texture_helper(const char *filename, int line
 	}
 
 	graph_dev_gen_texture_no_lock(1, &texture_id);
+	if (index != -1)
+		loaded_textures[index].texture_id = texture_id;
 	mark_texture_load_pending(texture_id);
 	pthread_mutex_unlock(&finished_loading_mutex);
 
@@ -631,7 +706,7 @@ static unsigned int graph_dev_load_texture_helper(const char *filename, int line
 	r->linear_colorspace = linear_colorspace;
 	r->use_mipmaps = use_mipmaps;
 
-	enqueue_image_load_request(r);
+	submit_image_load_request(r);
 	return texture_id;
 }
 
@@ -680,8 +755,14 @@ unsigned int graph_dev_load_cubemap_texture(
 		}
 	}
 
+	GLuint cube_texture_id = held_texture(GRAPH_DEV_CUBEMAP_LOAD, is_inside, tex_filenames, NCUBEMAP_TEXTURES);
+	if (cube_texture_id) {
+		pthread_mutex_unlock(&finished_loading_mutex);
+		return cube_texture_id;
+	}
+
 	/* See if we can re-use an expired texture (not the texture name itself though) */
-	GLuint cube_texture_id = (GLuint) -1;
+	cube_texture_id = (GLuint) -1;
 	for (int i = 0; i < nloaded_cubemap_textures; i++) {
 		if (loaded_cubemap_textures[i].expired) {
 			cube_texture_id = loaded_cubemap_textures[i].texture_id;
@@ -712,6 +793,8 @@ unsigned int graph_dev_load_cubemap_texture(
 		mark_texture_load_unused(cube_texture_id);
 	cube_texture_id = -1;
 	graph_dev_gen_texture_no_lock(1, &cube_texture_id);
+	if (loaded_texture_index != -1)
+		loaded_cubemap_textures[loaded_texture_index].texture_id = cube_texture_id;
 
 	mark_texture_load_pending(cube_texture_id);
 	pthread_mutex_unlock(&finished_loading_mutex);
@@ -729,7 +812,7 @@ unsigned int graph_dev_load_cubemap_texture(
 	r->pre_multiply_alpha = 1;
 	r->use_mipmaps = 1;
 
-	enqueue_image_load_request(r);
+	submit_image_load_request(r);
 	return (unsigned int) cube_texture_id;
 }
 
@@ -767,5 +850,14 @@ void graph_dev_expire_cubemap_texture(int is_inside,
 			}
 		}
 	}
+
+	/* Or it may be one that nothing ever asked for. */
+	pthread_mutex_lock(&finished_loading_mutex);
+	GLuint texture_id = held_texture(GRAPH_DEV_CUBEMAP_LOAD, is_inside, tex_filenames, NCUBEMAP_TEXTURES);
+	if (texture_id) {
+		mark_texture_load_unused(texture_id);
+		glDeleteTextures(1, &texture_id);
+	}
+	pthread_mutex_unlock(&finished_loading_mutex);
 	PROFILE_ZONE_END();
 }

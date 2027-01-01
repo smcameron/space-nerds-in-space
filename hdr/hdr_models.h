@@ -102,6 +102,9 @@ const char *hdr_model_shield(unsigned int race);
 /* Read the list; no file is no list.  Call it before the models are read. */
 void hdr_models_read_list(const char *asset_dir);
 
+/* Does the list have a model to draw in the place of the game's model file FILE? */
+int hdr_model_replaces(const char *file);
+
 /* The game has read model file FILE as M. */
 void hdr_model_attach(const struct mesh *m, const char *file);
 

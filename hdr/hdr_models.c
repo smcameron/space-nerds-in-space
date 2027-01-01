@@ -273,6 +273,16 @@ void hdr_models_read_list(const char *asset_dir)
 	fclose(f);
 }
 
+int hdr_model_replaces(const char *file)
+{
+	int i;
+
+	for (i = 0; i < nmodels; i++)
+		if (strcmp(model[i].file, file) == 0)
+			return 1;
+	return 0;
+}
+
 void hdr_model_attach(const struct mesh *m, const char *file)
 {
 	int i, found = 0;
@@ -699,8 +709,13 @@ int hdr_model_dress(struct hdr_drawable *d, const struct entity *e)
 	h->size = fmaxf(h->size, size);
 	if (h->state == UNWANTED && size > SPECK)
 		h->state = LOADING;
-	if (h->state != READY)
+	if (h->state != READY) {
+		/* Plain until it is, or while it is a speck: asking after the textures of the
+		 * game's own model would have them loaded, for a moment's use. */
+		if (h->state != FAILED && d->material && d->material->type == MATERIAL_TEXTURE_MAPPED)
+			d->material = NULL;
 		return h->state != HIDDEN;
+	}
 	if (h->monster) {
 		hdr_monster_dress(d, e, h->bent, &h->surface);
 		return 1;
