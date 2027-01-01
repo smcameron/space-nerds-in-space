@@ -1896,7 +1896,8 @@ static int in_view(const struct hdr_drawable *d)
 }
 
 /* Can d's bounding sphere shade anything in cascade k?  Not if it is beside the window, or
- * past its far side from the sun; toward the sun it always can. */
+ * past its far side from the sun, or so far toward the sun that it is before the near plane,
+ * shadow.max_distance from the cascade, where all of it would be clipped away. */
 static int in_cascade(const struct hdr_drawable *d, int k)
 {
 	const struct mat44d *m = &cascade_w2l[k];
@@ -1912,7 +1913,7 @@ static int in_cascade(const struct hdr_drawable *d, int k)
 
 		c[i] = m->m[0][i] * d->pos.v.x + m->m[1][i] * d->pos.v.y +
 			m->m[2][i] * d->pos.v.z + m->m[3][i];
-		if (c[i] - s > 1.0 || (i < 2 && c[i] + s < -1.0))
+		if (c[i] - s > 1.0 || c[i] + s < -1.0)
 			return 0;
 	}
 	return 1;
