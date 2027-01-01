@@ -166,7 +166,8 @@ static int is_old_shield(const struct entity *e, const struct camera_info *c)
 	float x = ball->x - c->x, y = ball->y - c->y, z = ball->z - c->z;
 	float radius;
 
-	if (!ball->variant || !ball->material_ptr || ball->material_ptr->type != MATERIAL_TEXTURED_SHIELD)
+	if (!ball->variant || !ball->high_poly || !ball->material_ptr ||
+			ball->material_ptr->type != MATERIAL_TEXTURED_SHIELD)
 		return 0;
 	radius = ball->high_poly->radius * ball->scale.v.x;
 	return x * x + y * y + z * z > radius * radius;

@@ -147,7 +147,7 @@ void shield_motion(const struct shield_form *f, const struct shield_hit *hit, in
 	union quat turn;
 	int i;
 
-	for (i = 0; i < f->nparts; i++) {
+	for (i = 0; i < f->nparts && i < SHIELD_FORM_MAX_PARTS; i++) {
 		m[i].shown = faded(i, strength);
 		hang(f, hit, nhits, weak, time, i, &shift, &turn);
 		set_motion(&m[i], &f->middle[i], &turn, 1.0f, &shift);

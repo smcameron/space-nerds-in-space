@@ -518,16 +518,23 @@ static void attend(struct hdr_shield *l)
 /* Where its parts are, for a style that has them, and which of them there are. */
 static void move_shell(struct lit *lit)
 {
-	static struct shield_part_motion m[SHIELD_FORM_MAX_PANELS];
+	static struct shield_part_motion m[SHIELD_FORM_MAX_PARTS];
 	struct hdr_shield *l = lit->look;
 	const struct shell *s = lit->shell;
-	int i;
+	int i, n;
 
 	l->nmoved = 0;
-	if (!s->form.nparts)
+	if (s->form.nparts <= 0)
 		return;
+	n = s->form.nparts;
+	if (n > SHIELD_FORM_MAX_PARTS)
+		n = SHIELD_FORM_MAX_PARTS;
+	if (n > HDR_SHIELD_MAX_MOVED)
+		n = HDR_SHIELD_MAX_MOVED;
+	if (n > HDR_SHIELD_MAX_PANELS)
+		n = HDR_SHIELD_MAX_PANELS;
 	shield_motion(&s->form, lit->moved_by, l->nhits, l->strength, l->time, m);
-	l->nmoved = s->form.npanels;
+	l->nmoved = n;
 	for (i = 0; i < l->nmoved; i++) {
 		memcpy(l->move[i], m[i].row, sizeof(l->move[i]));
 		l->idle[i] *= m[i].shown;
