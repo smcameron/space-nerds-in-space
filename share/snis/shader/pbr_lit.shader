@@ -31,10 +31,12 @@
 uniform mat4 u_MVP;
 uniform mat4 u_Model;
 uniform vec3 u_LightPos;
+#ifdef PLANET
 uniform samplerCube u_HeightCube;
 uniform int u_HasHeightCube;
 uniform float u_HeightMin;
 uniform float u_HeightMax;
+#endif
 
 #ifndef BENT
 in vec3 a_Position;
@@ -88,7 +90,7 @@ void main()
 	vec2 uv = a_TexCoord;
 	vec4 tangent = a_Tangent;
 #endif
-#ifndef BENT
+#ifdef PLANET
 	if (u_HasHeightCube != 0) {
 		float h = textureLod(u_HeightCube, normalize(a_Position), 0.0).r;
 		float disp = mix(u_HeightMin, u_HeightMax, h);
@@ -147,18 +149,22 @@ uniform float u_PrefilteredLevels;
 uniform samplerCube u_Irradiance;	/* the sky's irradiance over pi, by normal */
 uniform sampler2D u_BrdfLut;		/* the split sum's scale and bias on f0 */
 
+#ifndef PLANET
 uniform sampler2D u_AlbedoMap;
 uniform int u_HasAlbedoMap;
 uniform sampler2D u_NormalMap;
 uniform int u_HasNormalMap;
 uniform sampler2D u_OrmMap;
 uniform int u_HasOrmMap;
+#endif
 uniform int u_UseOcclusion;
 uniform int u_AoSun;	/* 0 sky only, 1 micro-shadowing, 2 all light, 3 cavity; see hdr/hdr_material.h */
 uniform float u_AoStrength;
 uniform int u_UseSurfaceMaps;
+#ifndef PLANET
 uniform sampler2D u_EmissionMap;
 uniform int u_HasEmissionMap;
+#endif
 uniform float u_Emission;
 /* A ship's own lights: how far to red alert, how much power it has lost, compartments to a unit
  * along the mesh's x, and the time in seconds; see hdr/hdr_scene.h. */
@@ -166,10 +172,13 @@ uniform vec4 u_Lights;
 /* A hot thing's light in nits where it is hottest and where it is coolest, black if it is cold,
  * and the way from one to the other in the mesh's space, over its length squared. */
 uniform vec3 u_HeatNear, u_HeatFar, u_HeatFrom, u_HeatAlong;
+#ifndef PLANET
 uniform sampler2D u_GameEmit;
 uniform int u_HasGameEmit;
 uniform float u_GameEmitIntensity;
+#endif
 uniform float u_Alpha;
+#ifndef PLANET
 uniform sampler2D u_DetailMask;
 uniform int u_HasDetail;
 uniform sampler2D u_DetailAlbedo0, u_DetailAlbedo1, u_DetailNormal0, u_DetailNormal1;
@@ -182,20 +191,24 @@ uniform int u_HasDetailBrush, u_HasDetailAlbedo3, u_HasDetailNormal3;
 uniform float u_DetailBrushScale;	/* its repeats, times the other tiles' */
 uniform float u_DetailScale;
 uniform int u_DetailRough;	/* the albedo tiles' alpha scales roughness, 0.5 none */
+#endif
 uniform mat3 u_Skew;	/* this one's own colour, from its maps': hue, saturation, value */
 uniform int u_Regolith;
 /* A clear coat over the surface -- a wet film, a lacquer -- and thin-film iridescence, as glTF's
  * KHR_materials_clearcoat and _iridescence describe them: strength, the coat's roughness, the
  * iridescence's strength and the film's thickness, each a factor on its channel of the extension
  * map (r, g, b, a), white where there is none.  All 0, the surface is as it was. */
+#ifndef PLANET
 uniform sampler2D u_ExtMap;
 uniform int u_HasExtMap;
+#endif
 uniform float u_Clearcoat, u_ClearcoatRoughness, u_Iridescence, u_FilmThickness;
 uniform float u_Minnaert;	/* a giant's limb darkening exponent; 0 for Lambert */
 uniform int u_HasPlanet;
 uniform vec3 u_PlanetPos;
 uniform float u_PlanetRadius;
 uniform vec3 u_PlanetAlbedo;	/* linear, the mean of its surface */
+#ifdef PLANET
 uniform samplerCube u_AlbedoCube;
 uniform int u_HasAlbedoCube;
 uniform float u_AlbedoCubeScale;	/* a planet's texture to its albedo; 1 for an asteroid */
@@ -220,6 +233,7 @@ uniform sampler2DArray u_PDetailAlbedo, u_PDetailNormal;
 uniform int u_HasPDetail, u_HasPDetail2;
 uniform float u_PDetailScale, u_PDetailStrength;	/* a planet's own light, as u_EmissionMap holds it */
 uniform int u_HasEmissionCube;
+#endif
 uniform mat4 u_Model;		/* the vertex stage's, for the sun's direction in the planet's frame */
 uniform vec3 u_Albedo;
 uniform float u_Roughness;
@@ -305,6 +319,7 @@ vec3 vessel_water(vec3 dir, out vec3 through)
  * order from the same noise, so that between them they cover each once. */
 uniform float u_LodFade;
 #endif
+#ifndef PLANET
 uniform sampler2D u_HeightMap;
 uniform int u_HasHeightMap;
 uniform int u_ParallaxSteps;
@@ -412,6 +427,7 @@ float parallax_sun(vec2 uv, vec3 n, vec3 l)
 	}
 	return 1.0 - smoothstep(0.01, 0.06, hid);
 }
+#endif
 
 /* A texture's colour as light.  graph_dev's are sRGB textures, which the hardware has decoded
  * already. */
@@ -460,6 +476,7 @@ vec3 thin_film(float cos_i, float thick)
 	return 0.5 - 0.5 * cos(2.0 * PI * path / vec3(650.0, 532.0, 450.0));
 }
 
+#ifndef PLANET
 /* The close-up detail, the asteroid generator's way: two tiles at u_DetailScale times the
  * base UVs, sharing its tangent frame, blended by the mask, and faded out as the tiles' own
  * texels shrink below a pixel -- by mip level, so the repetition never shows from afar.  The
@@ -507,6 +524,7 @@ float detail_fade(vec2 uv)
 	return u_HasDetail != 0 ? clamp(1.0 - lod / 3.0, 0.0, 1.0) * texture(u_DetailMask, uv_).a :
 		0.0;
 }
+#endif
 
 /* A compressed normal map holds x and y alone, and its z reads as 0, which no other normal map's
  * does: they face out of the surface. */
@@ -519,6 +537,7 @@ vec3 unpack_normal(vec3 s)
 	return m;
 }
 
+#ifdef PLANET
 /* A planet's normal map is a cube, read by direction like its colour, in the frame the game's
  * planet shader uses: the spherified cube's tangents, from mesh.c. */
 vec3 cube_normal_sample()
@@ -528,38 +547,15 @@ vec3 cube_normal_sample()
 		vec3(0.0, 0.0, 1.0);
 }
 
-vec3 surface_normal(vec3 n, float fade)
+vec3 surface_normal(vec3 n)
 {
-	vec3 t, b, m;
+	vec3 t, b;
 
-	if (u_HasNormalMap == 0 && u_HasNormalCube == 0)
+	if (u_HasNormalCube == 0)
 		return n;
 	t = normalize(v_Tangent.xyz - n * dot(n, v_Tangent.xyz));
 	b = cross(n, t) * v_Tangent.w;
-	if (u_HasNormalCube != 0)
-		return normalize(mat3(t, b, n) * cube_normal_sample());
-	m = unpack_normal(texture(u_NormalMap, uv_).xyz);
-	if (fade > 0.0) {
-		vec2 duv = uv_ * u_DetailScale;
-		vec2 mask = detail_mask();
-		vec3 dn = texture(u_DetailNormal0, duv).xyz;
-
-		vec3 brush = detail_brush();
-
-		if (u_HasDetailNormal2 != 0)
-			dn = mix(dn, texture(u_DetailNormal2, duv).xyz, mask.y);
-		if (u_HasDetailBrush != 0) {
-			/* The grain's tilt turned back from the tile's frame to the layout's. */
-			vec3 bn = texture(u_DetailNormal3, brushed_uv(duv, brush.xy)).xyz * 2.0 - 1.0;
-
-			bn.xy = brush.xy * bn.x + vec2(-brush.y, brush.x) * bn.y;
-			dn = mix(dn, bn * 0.5 + 0.5, brush.z);
-		}
-		dn = mix(dn, texture(u_DetailNormal1, duv).xyz, mask.x) * 2.0 - 1.0;
-
-		m = vec3(m.xy + dn.xy * fade, m.z);	/* UDN blend */
-	}
-	return normalize(t * m.x + b * m.y + n * m.z);
+	return normalize(mat3(t, b, n) * cube_normal_sample());
 }
 
 /* Bends n (world) and modulates base and rough by the planet's detail tiles. */
@@ -646,6 +642,39 @@ void planet_detail(inout vec3 base, inout vec3 n, inout float rough)
 	vec3 wb = mat3(u_Model) * bend / max(length(u_Model[0].xyz), 1e-6);
 	n = normalize(n + wb);
 }
+#else
+vec3 surface_normal(vec3 n, float fade)
+{
+	vec3 t, b, m;
+
+	if (u_HasNormalMap == 0)
+		return n;
+	t = normalize(v_Tangent.xyz - n * dot(n, v_Tangent.xyz));
+	b = cross(n, t) * v_Tangent.w;
+	m = unpack_normal(texture(u_NormalMap, uv_).xyz);
+	if (fade > 0.0) {
+		vec2 duv = uv_ * u_DetailScale;
+		vec2 mask = detail_mask();
+		vec3 dn = texture(u_DetailNormal0, duv).xyz;
+
+		vec3 brush = detail_brush();
+
+		if (u_HasDetailNormal2 != 0)
+			dn = mix(dn, texture(u_DetailNormal2, duv).xyz, mask.y);
+		if (u_HasDetailBrush != 0) {
+			/* The grain's tilt turned back from the tile's frame to the layout's. */
+			vec3 bn = texture(u_DetailNormal3, brushed_uv(duv, brush.xy)).xyz * 2.0 - 1.0;
+
+			bn.xy = brush.xy * bn.x + vec2(-brush.y, brush.x) * bn.y;
+			dn = mix(dn, bn * 0.5 + 0.5, brush.z);
+		}
+		dn = mix(dn, texture(u_DetailNormal1, duv).xyz, mask.x) * 2.0 - 1.0;
+
+		m = vec3(m.xy + dn.xy * fade, m.z);	/* UDN blend */
+	}
+	return normalize(t * m.x + b * m.y + n * m.z);
+}
+#endif
 
 #define FAILING 0.14	/* of the power's loss, the part each compartment flickers through */
 #define BULKHEAD 0.03	/* how sharply one compartment's light gives way to the next's */
@@ -681,10 +710,12 @@ void main()
 		discard;
 #endif
 	vec3 geo_n = normalize(v_Normal);	/* the face's own, without the normal map */
+#ifndef PLANET
 	uv_ = v_TexCoord;
 	if (u_HasHeightMap != 0 && u_ParallaxSteps > 0)
 		uv_ = parallax(v_TexCoord, geo_n, normalize(u_EyePos - v_WorldPos));
 	float fade = detail_fade(uv_ * u_DetailScale);
+#endif
 #ifdef WRECK
 	/* A broken ship's piece: an open shell of hull drawn two-sided.  A back face is the inside
 	 * of the hull, seen through the tear, its normal turned to face the viewer.  Everything
@@ -697,16 +728,29 @@ void main()
 	if (!gl_FrontFacing)
 		geo_n = -geo_n;
 #endif
+#ifdef PLANET
+	vec3 n = surface_normal(geo_n);
+#else
 	vec3 n = surface_normal(geo_n, fade);
+#endif
 	vec3 v = normalize(u_EyePos - v_WorldPos);
 	vec3 l = normalize(u_LightPos - v_WorldPos);
 	vec3 h = normalize(l + v);
 	vec3 base = u_Albedo;
-	vec4 orm4 = u_HasOrmMap != 0 ? texture(u_OrmMap, uv_) : vec4(1.0);
-
+#ifdef PLANET
 	/* A planet's occlusion also serves as its cavity term: it is only the deep fissures'. */
-	if (u_HasOrmCube != 0)
-		orm4 = texture(u_OrmCube, normalize(v_ObjectPos)).rgbr;
+	vec4 orm4 = u_HasOrmCube != 0 ? texture(u_OrmCube, normalize(v_ObjectPos)).rgbr : vec4(1.0);
+	vec3 orm = orm4.rgb;
+	float cavity = u_UseOcclusion != 0 ? orm4.a : 1.0;	/* fine detail's occlusion */
+	float ao = u_UseOcclusion != 0 ? orm.r : 1.0;
+	float rough = u_Roughness * orm.g;
+	float metal = u_Metalness * orm.b;
+	float coat = u_Clearcoat;
+	float coat_rough = clamp(u_ClearcoatRoughness, 0.02, 1.0);
+	float iris = u_Iridescence;
+	float film = u_FilmThickness;
+#else
+	vec4 orm4 = u_HasOrmMap != 0 ? texture(u_OrmMap, uv_) : vec4(1.0);
 	vec3 orm = orm4.rgb;
 	float cavity = u_UseOcclusion != 0 ? orm4.a : 1.0;	/* fine detail's occlusion */
 	/* Either may be turned off, to judge what it is worth: the occlusion, and the roughness
@@ -721,11 +765,15 @@ void main()
 	float coat_rough = clamp(u_ClearcoatRoughness * ext.g, 0.02, 1.0);
 	float iris = u_Iridescence * ext.b;
 	float film = u_FilmThickness * ext.a;
+#endif
 	vec3 emitted = vec3(0.0);
 
+#ifndef PLANET
 	if (u_HasAlbedoMap != 0)
 		base *= srgb_to_linear(texture(u_AlbedoMap, uv_).rgb);
+#endif
 	base = max(u_Skew * base, vec3(0.0));
+#ifndef PLANET
 	/* A recess's wall, struck by the parallax march: a plain dark, matte finish of its own,
 	 * unbent -- what the maps hold there is the hull beside it, stretched -- and in shade. */
 	base = mix(base, vec3(0.015), wall_);
@@ -750,6 +798,7 @@ void main()
 		if (u_DetailRough != 0)
 			rough = clamp(rough * mix(1.0, 2.0 * da.a, fade), 0.02, 1.0);
 	}
+#else
 	if (u_HasAlbedoCube != 0) {
 		vec3 c = texture(u_AlbedoCube, normalize(v_ObjectPos)).rgb;
 
@@ -774,6 +823,7 @@ void main()
 			}
 		}
 	}
+#endif
 #ifdef WRECK
 	/* The inside of the hull: bare metal, with none of the hull's maps on it.  Then the soot,
 	 * as a material over whatever is there. */
@@ -797,6 +847,15 @@ void main()
 	float nits = 0.0;
 	float shown = 0.0;	/* the light's falloff as the texture shows it, encoded */
 
+#ifdef PLANET
+	if (u_HasEmissionCube != 0) {
+		/* Ground that glows: no floor, so shown stays 0. */
+		vec4 e = texture(u_EmissionCube, normalize(v_ObjectPos));
+
+		lc = srgb_to_linear(e.rgb);
+		nits = e.a > 0.002 ? pow(10.0, e.a * 8.0) * u_Emission : 0.0;
+	}
+#else
 	if (u_HasEmissionMap != 0) {
 		vec4 e = texture(u_EmissionMap, uv_);
 
@@ -809,13 +868,8 @@ void main()
 		lc = srgb_to_linear(e);
 		shown = max(max(e.r, e.g), e.b);
 		nits = WINDOW_NITS * u_Emission;
-	} else if (u_HasEmissionCube != 0) {
-		/* Ground that glows: no floor, so shown stays 0. */
-		vec4 e = texture(u_EmissionCube, normalize(v_ObjectPos));
-
-		lc = srgb_to_linear(e.rgb);
-		nits = e.a > 0.002 ? pow(10.0, e.a * 8.0) * u_Emission : 0.0;
 	}
+#endif
 
 	/* A perfectly smooth surface would reflect the sun as a point.  The sun is a disc, so no
 	 * highlight can be sharper than its own angular size: widening alpha by it is the usual
@@ -868,8 +922,7 @@ void main()
 	shadow = csm_shadow_factor(cascade, dot(v_WorldPos - u_EyePos, u_CameraForward));
 #endif
 	shadow *= ring_transmittance(v_WorldPos, l);	/* a planetary ring's; see pbr_ring_shadow */
-	if (u_HasHeightMap != 0 && u_ParallaxSteps > 0 && u_ParallaxShadows != 0)
-		shadow *= parallax_sun(uv_, geo_n, l);
+#ifdef PLANET
 	/* A cloud's shadow: the cover where the ray toward the sun crosses the cloud layer, found
 	 * in the planet's own frame, averaged over a few texels, since a cloud's edge is diffuse
 	 * and the sun a disc.  A cloud passes on much of the light it scatters forward, so its
@@ -890,6 +943,10 @@ void main()
 		cover += texture(u_CloudCube, normalize(c - b * r)).a;
 		shadow *= 1.0 - CLOUD_SHADOW * cover / 5.0;
 	}
+#else
+	if (u_HasHeightMap != 0 && u_ParallaxSteps > 0 && u_ParallaxShadows != 0)
+		shadow *= parallax_sun(uv_, geo_n, l);
+#endif
 	/* Micro-shadowing (Chan 2016): geometry too small for the shadow map -- the grooves and
 	 * plates the normal map stands for -- still hides some of the sun from a crevice, most
 	 * with the sun low across it, and the occlusion map says how deep the crevice is.  Or,

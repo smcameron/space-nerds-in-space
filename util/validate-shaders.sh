@@ -174,6 +174,7 @@ HDR_SURFACE="csm.shader pbr_ring_shadow.glsl pbr_sun_transmittance.glsl"
 HDR_CSM="USE_CSM=1 MAX_SHADOW_CASCADES=6 SHADOW_MAP_SIZE=2048 CSM_PCF_MAX_RADIUS=3"
 HDR_FIRE="pbr_fire.glsl pbr_emission.glsl"
 validate_hdr "$HDR_CSM" $HDR_SURFACE pbr_lit.shader
+validate_hdr "$HDR_CSM PLANET=1" $HDR_SURFACE pbr_lit.shader
 validate_hdr "$HDR_CSM WRECK=1" $HDR_SURFACE pbr_fire.glsl pbr_lit.shader
 validate_hdr "$HDR_CSM LOD_FADE=1" $HDR_SURFACE pbr_lit.shader
 validate_hdr "$HDR_CSM GLASS=1" $HDR_SURFACE pbr_lit.shader

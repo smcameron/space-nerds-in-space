@@ -72,7 +72,7 @@ struct gl_mesh {
 };
 
 static GLuint shared_vao;
-static struct hdr_program lit_program, sky_program, resolve_program;
+static struct hdr_program lit_program, planet_program, sky_program, resolve_program;
 /* The game's SMAA (Jimenez et al. 2012), on the tone-mapped frame: edges, blend weights,
  * then each pixel blended with its neighbours by them.  After tone mapping, not before, as
  * a bright edge against black space averaged in linear light still steps. */
@@ -801,9 +801,21 @@ static void bind_shield_ubo(const struct hdr_program *p)
 
 static int load_programs(void)
 {
+	{
+		GLint units = 0;
+
+		glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
+		if (units < 23)
+			fprintf(stderr, "hdr_renderer: %d fragment texture units, short of the 23 needed\n",
+				(int) units);
+	}
 	if (hdr_program_load(&lit_program, "pbr_lit",
 			"csm.shader pbr_ring_shadow.glsl pbr_sun_transmittance.glsl",
 				CSM_DEFINES) != 0)
+		return -1;
+	if (hdr_program_load(&planet_program, "pbr_lit",
+			"csm.shader pbr_ring_shadow.glsl pbr_sun_transmittance.glsl",
+				CSM_DEFINES "#define PLANET 1\n") != 0)
 		return -1;
 	if (hdr_program_load(&wreck_program, "pbr_lit",
 			"csm.shader pbr_ring_shadow.glsl pbr_sun_transmittance.glsl pbr_fire.glsl",
@@ -841,14 +853,6 @@ static int load_programs(void)
 		return -1;
 	if (hdr_program_load(&clouds_program, "pbr_clouds", "pbr_sun_transmittance.glsl", "") != 0)
 		return -1;
-	{
-		GLint units = 0;
-
-		glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
-		if (units < 19)
-			fprintf(stderr, "hdr_renderer: %d texture units, short of a planet's 19\n",
-				(int) units);
-	}
 	if (hdr_program_load(&ring_program, "pbr_ring", NULL, "") != 0)
 		return -1;
 	if (smaa_init() != 0)
@@ -2165,6 +2169,7 @@ static void ring_shadow_uniforms(struct hdr_program *p)
 	union vec3 normal, x, y;
 
 	glUniform1i(hdr_uniform(p, "u_HasRing"), r != NULL);
+	glUniform1i(hdr_uniform(p, "u_RingShadowTex"), 15);
 	if (!r)
 		return;
 	m = &r->material->textured_planet_ring;
@@ -3294,8 +3299,9 @@ static void capture_scene_depth(void)
 }
 
 /* The water behind a round vessel's glass, which the pane's own shader puts in: see
- * pbr_lit.shader.  Returns whether the camera is in it.  The depth is on a unit past those the lit program uses. */
-#define WATER_DEPTH_UNIT 40
+ * pbr_lit.shader.  Returns whether the camera is in it.  Unit 22 is past units 0 to 21 used by
+ * the non-planet lit programs (and WRECK, which also uses 22, is mutually exclusive). */
+#define WATER_DEPTH_UNIT 22
 static int water_uniforms(struct hdr_program *p, const struct hdr_material *w, const struct mat44 *model,
 				float scale)
 {
@@ -3439,8 +3445,10 @@ static void wreck_uniforms(struct hdr_program *p, const struct hdr_drawable *d)
 			d->aux_light_pos.v.z);
 	glUniform3fv(hdr_uniform(p, "u_AuxLightColor"), 1, d->aux_light_color);
 	glUniform1f(hdr_uniform(p, "u_AuxLightWrap"), d->aux_light_wrap);
-	/* Unit 19: 0 to 18 are the lit program's; see draw_one(). */
-	fire_uniforms(p, 19);
+	/* Unit 22: past units 0 to 21 used by the non-planet lit programs; GLASS (which also uses
+	 * 22 for scene depth) is mutually exclusive. */
+#define WRECK_FIRE_UNIT 22
+	fire_uniforms(p, WRECK_FIRE_UNIT);
 	glDisable(GL_CULL_FACE);
 }
 
@@ -3950,6 +3958,8 @@ static void draw_one(const struct hdr_drawable *d)
 		p = &wreck_program;
 	else if (sf.transmission[1] > 0.0f)
 		p = &glass_program;
+	else if (is_planet(d) || sf.albedo_cube)
+		p = &planet_program;
 	else if (d->bend)
 		p = &bent_program;
 	else if (slide_level)
@@ -3999,111 +4009,112 @@ static void draw_one(const struct hdr_drawable *d)
 	glActiveTexture(GL_TEXTURE3);
 	glBindTexture(GL_TEXTURE_2D, brdf_lut);
 	glUniform1i(hdr_uniform(p, "u_BrdfLut"), 3);
-	bind_map(p, 4, "u_NormalMap", "u_HasNormalMap", settings->normal_maps ? sf.normal_map : 0);
 	glUniform1i(hdr_uniform(p, "u_UseOcclusion"), settings->occlusion);
 	glUniform1i(hdr_uniform(p, "u_AoSun"), settings->ao_sun);
 	glUniform1f(hdr_uniform(p, "u_AoStrength"), settings->ao_strength);
 	glUniform1i(hdr_uniform(p, "u_UseSurfaceMaps"), settings->surface_maps);
-	bind_map(p, 5, "u_OrmMap", "u_HasOrmMap", sf.orm_map);
-	bind_map(p, 6, "u_EmissionMap", "u_HasEmissionMap", sf.emission_map);
-	bind_map(p, 22, "u_ExtMap", "u_HasExtMap", sf.ext_map);
 	glUniform1f(hdr_uniform(p, "u_Clearcoat"), sf.clearcoat);
 	glUniform1f(hdr_uniform(p, "u_ClearcoatRoughness"), sf.clearcoat_roughness);
 	glUniform1f(hdr_uniform(p, "u_Iridescence"), sf.iridescence);
 	glUniform1f(hdr_uniform(p, "u_FilmThickness"), sf.film_thickness);
-	bind_map(p, 9, "u_GameEmit", "u_HasGameEmit", sf.emission_map ? 0 : sf.game_emit);
-	glUniform1f(hdr_uniform(p, "u_GameEmitIntensity"), sf.game_emit_intensity);
 	glUniform1f(hdr_uniform(p, "u_Alpha"), d->alpha);
-	bind_map(p, 10, "u_DetailMask", "u_HasDetail", sf.detail_mask);
-	bind_map(p, 11, "u_DetailAlbedo0", "u_HasDetailAlbedo0", sf.detail_albedo[0]);
-	bind_map(p, 12, "u_DetailAlbedo1", "u_HasDetailAlbedo1", sf.detail_albedo[1]);
-	bind_map(p, 13, "u_DetailNormal0", "u_HasDetailNormal0", sf.detail_normal[0]);
-	bind_map(p, 14, "u_DetailNormal1", "u_HasDetailNormal1", sf.detail_normal[1]);
-	bind_map(p, 20, "u_DetailAlbedo2", "u_HasDetailAlbedo2", sf.detail_albedo[2]);
-	bind_map(p, 21, "u_DetailNormal2", "u_HasDetailNormal2", sf.detail_normal[2]);
-	bind_map(p, 23, "u_DetailBrush", "u_HasDetailBrush", sf.detail_brush);
-	bind_map(p, 24, "u_DetailAlbedo3", "u_HasDetailAlbedo3", sf.detail_albedo[3]);
-	bind_map(p, 25, "u_DetailNormal3", "u_HasDetailNormal3", sf.detail_normal[3]);
-	glUniform1f(hdr_uniform(p, "u_DetailScale"), sf.detail_scale);
-	glUniform1f(hdr_uniform(p, "u_DetailBrushScale"), sf.detail_brush_scale);
-	glUniform1i(hdr_uniform(p, "u_DetailRough"), sf.detail_rough);
-	/* Parallax occlusion, where the model has recesses and the march is on; the depth scaled
-	 * as the model is drawn. */
-	bind_map(p, 19, "u_HeightMap", "u_HasHeightMap",
-		sf.parallax_steps > 0 && sf.height_depth > 0.0f ? sf.height_map : 0);
-	glUniform1i(hdr_uniform(p, "u_ParallaxSteps"), sf.parallax_steps);
-	glUniform1i(hdr_uniform(p, "u_ParallaxShadows"), sf.parallax_shadows);
-	glUniform1f(hdr_uniform(p, "u_ParallaxDepth"), sf.height_depth * d->scale);
 	glUniform1i(hdr_uniform(p, "u_Regolith"), sf.regolith);
 	set_skew(p, d->skew);
 	glUniform1f(hdr_uniform(p, "u_Minnaert"), sf.minnaert);
-	glActiveTexture(GL_TEXTURE0);
-	bind_map(p, 0, "u_AlbedoMap", "u_HasAlbedoMap", sf.albedo_map);
-	glActiveTexture(GL_TEXTURE8);
-	glBindTexture(GL_TEXTURE_CUBE_MAP, sf.albedo_cube);
-	glUniform1i(hdr_uniform(p, "u_AlbedoCube"), 8);
-	glUniform1i(hdr_uniform(p, "u_HasAlbedoCube"), sf.albedo_cube != 0);
-	/* A planet's texture, calibrated to the planet's albedo; see hdr_material.h. */
-	{
-		float scale = 1.0f, mean[3];
+	if (p == &planet_program) {
+		/* Planet and cubemap asteroid units: 1..15 (14 FS samplers + 1 VS sampler).
+		 * Unit 0 is left unused so no non-2D sampler can collide with OpenGL's default. */
+		glActiveTexture(GL_TEXTURE4);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, sf.albedo_cube);
+		glUniform1i(hdr_uniform(p, "u_AlbedoCube"), 4);
+		glUniform1i(hdr_uniform(p, "u_HasAlbedoCube"), sf.albedo_cube != 0);
+		/* A planet's texture, calibrated to the planet's albedo; see hdr_material.h. */
+		{
+			float scale = 1.0f, mean[3];
 
-		/* A planet's own maps are physical albedo already, material by material, and its
-		 * Bond albedo comes out of them and its clouds; see make_planet_maps.py. */
-		if (sf.game_cube && !sf.orm_cube) {
-			planet_albedo(sf.game_cube, mean);
-			scale = sf.bond_albedo / fmaxf(0.2126f * mean[0] +
-					0.7152f * mean[1] + 0.0722f * mean[2], 1e-3f);
+			/* A planet's own maps are physical albedo already, material by material, and its
+			 * Bond albedo comes out of them and its clouds; see make_planet_maps.py. */
+			if (sf.game_cube && !sf.orm_cube) {
+				planet_albedo(sf.game_cube, mean);
+				scale = sf.bond_albedo / fmaxf(0.2126f * mean[0] +
+						0.7152f * mean[1] + 0.0722f * mean[2], 1e-3f);
+			}
+			glUniform1f(hdr_uniform(p, "u_AlbedoCubeScale"), scale);
+			cube_scale = scale;
 		}
-		glUniform1f(hdr_uniform(p, "u_AlbedoCubeScale"), scale);
-		cube_scale = scale;
+		glActiveTexture(GL_TEXTURE5);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, settings->normal_maps ? sf.normal_cube : 0);
+		glUniform1i(hdr_uniform(p, "u_NormalCube"), 5);
+		glUniform1i(hdr_uniform(p, "u_HasNormalCube"), settings->normal_maps && sf.normal_cube);
+		glActiveTexture(GL_TEXTURE6);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, sf.orm_cube);
+		glUniform1i(hdr_uniform(p, "u_OrmCube"), 6);
+		glUniform1i(hdr_uniform(p, "u_HasOrmCube"), sf.orm_cube != 0);
+		glActiveTexture(GL_TEXTURE8);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, sf.cloud_cube);
+		glUniform1i(hdr_uniform(p, "u_CloudCube"), 8);
+		glUniform1i(hdr_uniform(p, "u_HasClouds"), sf.cloud_cube != 0);
+		glUniform1f(hdr_uniform(p, "u_CloudHeight"), sf.cloud_height);
+		glActiveTexture(GL_TEXTURE9);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, sf.emission_cube);
+		glUniform1i(hdr_uniform(p, "u_EmissionCube"), 9);
+		glUniform1i(hdr_uniform(p, "u_HasEmissionCube"), sf.emission_cube != 0);
+		glActiveTexture(GL_TEXTURE10);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, sf.pdetail_mask_cube);
+		glUniform1i(hdr_uniform(p, "u_PDetailMask"), 10);
+		glActiveTexture(GL_TEXTURE11);
+		glBindTexture(GL_TEXTURE_2D_ARRAY, sf.pdetail_albedo);
+		glUniform1i(hdr_uniform(p, "u_PDetailAlbedo"), 11);
+		glActiveTexture(GL_TEXTURE12);
+		glBindTexture(GL_TEXTURE_2D_ARRAY, sf.pdetail_normal);
+		glUniform1i(hdr_uniform(p, "u_PDetailNormal"), 12);
+		glActiveTexture(GL_TEXTURE13);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, sf.pdetail_mask2_cube);
+		glUniform1i(hdr_uniform(p, "u_PDetailMask2"), 13);
+		glUniform1i(hdr_uniform(p, "u_HasPDetail"), sf.pdetail_mask_cube && sf.pdetail_albedo &&
+			sf.pdetail_normal && settings->planet_detail > 0.0f);
+		glUniform1i(hdr_uniform(p, "u_HasPDetail2"), sf.pdetail_mask2_cube != 0);
+		glUniform1f(hdr_uniform(p, "u_PDetailScale"), sf.pdetail_scale);
+		glUniform1f(hdr_uniform(p, "u_PDetailStrength"), settings->planet_detail);
+		glActiveTexture(GL_TEXTURE14);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, sf.height_cube);
+		glUniform1i(hdr_uniform(p, "u_HeightCube"), 14);
+		glUniform1i(hdr_uniform(p, "u_HasHeightCube"), sf.height_cube != 0);
+		glUniform1f(hdr_uniform(p, "u_HeightMin"), sf.height_min * settings->height_scale);
+		glUniform1f(hdr_uniform(p, "u_HeightMax"), sf.height_max * settings->height_scale);
+		glUniform1i(hdr_uniform(p, "u_Water"), sf.water);
+		glUniform3fv(hdr_uniform(p, "u_WaterColor"), 1, sf.water_color);
+	} else {
+		/* Non-planet 2D map units: 0..21 (7 is shadow map, 15 is ring shadow);
+		 * unit 22 is reserved for WRECK fire LUT or GLASS scene depth. */
+		bind_map(p, 0, "u_AlbedoMap", "u_HasAlbedoMap", sf.albedo_map);
+		bind_map(p, 4, "u_NormalMap", "u_HasNormalMap", settings->normal_maps ? sf.normal_map : 0);
+		bind_map(p, 5, "u_OrmMap", "u_HasOrmMap", sf.orm_map);
+		bind_map(p, 6, "u_EmissionMap", "u_HasEmissionMap", sf.emission_map);
+		bind_map(p, 8, "u_ExtMap", "u_HasExtMap", sf.ext_map);
+		bind_map(p, 9, "u_GameEmit", "u_HasGameEmit", sf.emission_map ? 0 : sf.game_emit);
+		glUniform1f(hdr_uniform(p, "u_GameEmitIntensity"), sf.game_emit_intensity);
+		bind_map(p, 10, "u_DetailMask", "u_HasDetail", sf.detail_mask);
+		bind_map(p, 11, "u_DetailAlbedo0", "u_HasDetailAlbedo0", sf.detail_albedo[0]);
+		bind_map(p, 12, "u_DetailAlbedo1", "u_HasDetailAlbedo1", sf.detail_albedo[1]);
+		bind_map(p, 13, "u_DetailNormal0", "u_HasDetailNormal0", sf.detail_normal[0]);
+		bind_map(p, 14, "u_DetailNormal1", "u_HasDetailNormal1", sf.detail_normal[1]);
+		bind_map(p, 16, "u_DetailAlbedo2", "u_HasDetailAlbedo2", sf.detail_albedo[2]);
+		bind_map(p, 17, "u_DetailNormal2", "u_HasDetailNormal2", sf.detail_normal[2]);
+		bind_map(p, 18, "u_DetailBrush", "u_HasDetailBrush", sf.detail_brush);
+		/* Parallax occlusion, where the model has recesses and the march is on; the depth scaled
+		 * as the model is drawn. */
+		bind_map(p, 19, "u_HeightMap", "u_HasHeightMap",
+			sf.parallax_steps > 0 && sf.height_depth > 0.0f ? sf.height_map : 0);
+		glUniform1i(hdr_uniform(p, "u_ParallaxSteps"), sf.parallax_steps);
+		glUniform1i(hdr_uniform(p, "u_ParallaxShadows"), sf.parallax_shadows);
+		glUniform1f(hdr_uniform(p, "u_ParallaxDepth"), sf.height_depth * d->scale);
+		bind_map(p, 20, "u_DetailAlbedo3", "u_HasDetailAlbedo3", sf.detail_albedo[3]);
+		bind_map(p, 21, "u_DetailNormal3", "u_HasDetailNormal3", sf.detail_normal[3]);
+		glUniform1f(hdr_uniform(p, "u_DetailScale"), sf.detail_scale);
+		glUniform1f(hdr_uniform(p, "u_DetailBrushScale"), sf.detail_brush_scale);
+		glUniform1i(hdr_uniform(p, "u_DetailRough"), sf.detail_rough);
 	}
-	/* Units 16 to 18: 0 to 15 are all taken, 15 by the ring's shadow, a 2-D texture, and
-	 * one unit may not serve a 2-D and a cube sampler in the same program. */
-	glActiveTexture(GL_TEXTURE16);
-	glBindTexture(GL_TEXTURE_CUBE_MAP, settings->normal_maps ? sf.normal_cube : 0);
-	glUniform1i(hdr_uniform(p, "u_NormalCube"), 16);
-	glUniform1i(hdr_uniform(p, "u_HasNormalCube"), settings->normal_maps && sf.normal_cube);
-	glActiveTexture(GL_TEXTURE17);
-	glBindTexture(GL_TEXTURE_CUBE_MAP, sf.orm_cube);
-	glUniform1i(hdr_uniform(p, "u_OrmCube"), 17);
-	glUniform1i(hdr_uniform(p, "u_HasOrmCube"), sf.orm_cube != 0);
-	glActiveTexture(GL_TEXTURE18);
-	glBindTexture(GL_TEXTURE_CUBE_MAP, sf.cloud_cube);
-	glUniform1i(hdr_uniform(p, "u_CloudCube"), 18);
-	glUniform1i(hdr_uniform(p, "u_HasClouds"), sf.cloud_cube != 0);
-	glUniform1f(hdr_uniform(p, "u_CloudHeight"), sf.cloud_height);
-	/* Unit 26, past the 2-D maps' 19 to 25. */
-	glActiveTexture(GL_TEXTURE26);
-	glBindTexture(GL_TEXTURE_CUBE_MAP, sf.emission_cube);
-	glUniform1i(hdr_uniform(p, "u_EmissionCube"), 26);
-	glUniform1i(hdr_uniform(p, "u_HasEmissionCube"), sf.emission_cube != 0);
-	/* Units 27 to 30: a planet's detail tiles and mask cubes. */
-	glActiveTexture(GL_TEXTURE27);
-	glBindTexture(GL_TEXTURE_CUBE_MAP, sf.pdetail_mask_cube);
-	glUniform1i(hdr_uniform(p, "u_PDetailMask"), 27);
-	glActiveTexture(GL_TEXTURE28);
-	glBindTexture(GL_TEXTURE_2D_ARRAY, sf.pdetail_albedo);
-	glUniform1i(hdr_uniform(p, "u_PDetailAlbedo"), 28);
-	glActiveTexture(GL_TEXTURE29);
-	glBindTexture(GL_TEXTURE_2D_ARRAY, sf.pdetail_normal);
-	glUniform1i(hdr_uniform(p, "u_PDetailNormal"), 29);
-	glActiveTexture(GL_TEXTURE30);
-	glBindTexture(GL_TEXTURE_CUBE_MAP, sf.pdetail_mask2_cube);
-	glUniform1i(hdr_uniform(p, "u_PDetailMask2"), 30);
-	glUniform1i(hdr_uniform(p, "u_HasPDetail"), sf.pdetail_mask_cube && sf.pdetail_albedo &&
-		sf.pdetail_normal && settings->planet_detail > 0.0f);
-	glUniform1i(hdr_uniform(p, "u_HasPDetail2"), sf.pdetail_mask2_cube != 0);
-	glUniform1f(hdr_uniform(p, "u_PDetailScale"), sf.pdetail_scale);
-	glUniform1f(hdr_uniform(p, "u_PDetailStrength"), settings->planet_detail);
-	glActiveTexture(GL_TEXTURE31);
-	glBindTexture(GL_TEXTURE_CUBE_MAP, sf.height_cube);
-	glUniform1i(hdr_uniform(p, "u_HeightCube"), 31);
-	glUniform1i(hdr_uniform(p, "u_HasHeightCube"), sf.height_cube != 0);
-	glUniform1f(hdr_uniform(p, "u_HeightMin"), sf.height_min * settings->height_scale);
-	glUniform1f(hdr_uniform(p, "u_HeightMax"), sf.height_max * settings->height_scale);
-	glActiveTexture(GL_TEXTURE0);
-	glUniform1i(hdr_uniform(p, "u_Water"), sf.water);
-	glUniform3fv(hdr_uniform(p, "u_WaterColor"), 1, sf.water_color);
 	glActiveTexture(GL_TEXTURE0);
 	glUniform3fv(hdr_uniform(p, "u_Albedo"), 1, sf.albedo);
 	glUniform1f(hdr_uniform(p, "u_Roughness"), sf.roughness);
@@ -4759,6 +4770,7 @@ void hdr_renderer_reload_shaders(void)
 	if (renderer_state <= 0)
 		return;
 	hdr_program_reload(&lit_program);
+	hdr_program_reload(&planet_program);
 	hdr_program_reload(&wreck_program);
 	hdr_program_reload(&fade_program);
 	hdr_program_reload(&slide_program);
