@@ -81,6 +81,17 @@ Request this client process support the ENGINEERING role.
 Use the full display, with no window borders.  This option is ignored
 if the --aspect-ratio option is also specified.
 .TP
+\fB\--hdr\fR
+Draw the main view with the physically based HDR renderer.  Requires desktop
+OpenGL 3.3 and is not supported in OpenGL ES builds (where this option is
+rejected with an error).
+.TP
+\fB\--hdr-texture-size pixels\fR
+Limit the size of the HDR renderer's model textures to save memory (for
+example, 2048 or 1024).  Without this option, textures are loaded at their
+authored size, up to 4096 pixels.  Requires desktop OpenGL 3.3 and is not
+supported in OpenGL ES builds (where this option is rejected with an error).
+.TP
 \fB\-j joystick-device, --joystick joystick-device\fR
 Specify the joystick device file to use.  Typically something like
 /dev/input/by-id/something-or-other.
