@@ -28990,7 +28990,8 @@ static void usage(void)
 			"                   --serverport serverport --starship starshipname --pw password\n");
 	fprintf(stderr, "       snis_client --acknowledgments\n");
 	fprintf(stderr, "       --hdr draws the main view with the HDR renderer.\n");
-	fprintf(stderr, "       --hdr-texture-size PIXELS limits its models' textures, to save memory (2048).\n");
+	fprintf(stderr, "       --hdr-texture-size PIXELS limits its models' textures, to save memory: 2048 or 1024.\n"
+			"                   Without it they are as made, up to 4096.\n");
 	fprintf(stderr, "       Example: ./snis_client --lobbyhost localhost --starship Enterprise --pw tribbles\n");
 	fprintf(stderr, "Note: serverhost and serverport are mutually exclusive with lobbyhost\n");
 	fprintf(stderr, "      if --nolobby is used, then you must use the --starship, --pw,\n");
