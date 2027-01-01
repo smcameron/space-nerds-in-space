@@ -4687,8 +4687,12 @@ static void end_frame(const struct hdr_target *target)
 	}
 }
 
+static int renderer_state;	/* 0 not tried, 1 ready, -1 cannot */
+
 void hdr_renderer_reload_shaders(void)
 {
+	if (renderer_state <= 0)
+		return;
 	hdr_program_reload(&lit_program);
 	hdr_program_reload(&wreck_program);
 	hdr_program_reload(&fade_program);
@@ -4706,10 +4710,10 @@ void hdr_renderer_reload_shaders(void)
 	hdr_program_reload(&upsample_program);
 	hdr_program_reload(&bloom_sun_program);
 	hdr_program_reload(&depth_program);
-	hdr_program_reload(&atmosphere_program);
-	bind_transmittance_output(&atmosphere_program);
-	hdr_program_reload(&glass_program);
-	bind_transmittance_output(&glass_program);
+	if (hdr_program_reload(&atmosphere_program) == 0)
+		bind_transmittance_output(&atmosphere_program);
+	if (hdr_program_reload(&glass_program) == 0)
+		bind_transmittance_output(&glass_program);
 	hdr_program_reload(&ring_program);
 	hdr_program_reload(&black_hole_program);
 	hdr_program_reload(&clouds_program);
@@ -4732,15 +4736,14 @@ void hdr_renderer_reload_shaders(void)
 	hdr_program_reload(&shrapnel_program);
 	hdr_program_reload(&particles_program);
 	hdr_program_reload(&explosion_program);
-	hdr_program_reload(&smaa_edge_program);
-	hdr_program_reload(&smaa_blend_program);
-	hdr_program_reload(&smaa_neighbour_program);
 	{
 		struct hdr_program *p[3] = { &smaa_edge_program, &smaa_blend_program,
 						&smaa_neighbour_program };
 		int i;
 
 		for (i = 0; i < 3; i++) {
+			if (hdr_program_reload(p[i]) != 0)
+				continue;
 			glBindAttribLocation(p[i]->id, 0, "a_Position");
 			glBindAttribLocation(p[i]->id, 1, "a_TexCoord");
 			glLinkProgram(p[i]->id);
@@ -4835,17 +4838,15 @@ static void free_mesh(void *mesh)
 /* Compile the shaders and work out the tables, the first time.  Returns whether it can draw. */
 static int get_ready(void)
 {
-	static int state;	/* 0 not tried, 1 ready, -1 cannot */
-
-	if (state == 0) {
-		state = -1;
+	if (renderer_state == 0) {
+		renderer_state = -1;
 		mesh_gl_info_free_hdr = free_mesh;
 		if (!glBindFragDataLocationIndexed || !glQueryCounter)
 			fprintf(stderr, "hdr: this needs OpenGL 3.3\n");
 		else if (load_programs() == 0)
-			state = 1;
+			renderer_state = 1;
 	}
-	return state > 0;
+	return renderer_state > 0;
 }
 
 void hdr_renderer_prepare(void)
