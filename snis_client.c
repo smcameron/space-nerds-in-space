@@ -11965,6 +11965,11 @@ static int newzoom(int current_zoom, int desired_zoom)
 }
 
 #define NEAR_CAMERA_PLANE 1.6666
+/* The gunner's eye, above the middle of the turret, and how near to it things are drawn, in the
+ * turret's mesh's units.  The detailed turret's guns and housing come nearer than the game's own. */
+#define GUNNER_HEIGHT 0.75
+#define HDR_GUNNER_HEIGHT 1.1
+#define HDR_GUNNER_NEAR_PLANE 0.3
 #ifndef WITHOUTOPENGL
 /* far plane is the whole universe */
 #define FAR_CAMERA_PLANE (XKNOWN_DIM)
@@ -12457,6 +12462,7 @@ static void show_weapons_camera_view(void)
 	const float max_angle_of_view = ANGLE_OF_VIEW * M_PI / 180.0;
 	static int current_zoom = 0;
 	float angle_of_view;
+	float eye_height = GUNNER_HEIGHT, near_plane = NEAR_CAMERA_PLANE;
 	struct snis_entity *o;
 	float cx, cy, cz;
 	union quat camera_orientation, adjusted_cam_orientation;
@@ -12500,7 +12506,13 @@ static void show_weapons_camera_view(void)
 	quat_rot_vec_self(&turret_pos, &o->orientation);
 	vec3_add_c_self(&turret_pos, cx, cy, cz);
 
-	union vec3 view_offset = { {0, 0.75 * SHIP_MESH_SCALE, 0} };
+#ifndef USE_GLES
+	if (use_hdr) {
+		eye_height = HDR_GUNNER_HEIGHT;
+		near_plane = HDR_GUNNER_NEAR_PLANE;
+	}
+#endif
+	union vec3 view_offset = { {0, eye_height * SHIP_MESH_SCALE, 0} };
 	quat_rot_vec_self(&view_offset, &adjusted_cam_orientation);
 
 	union vec3 cam_pos = turret_pos;
@@ -12522,7 +12534,7 @@ static void show_weapons_camera_view(void)
 
 	camera_set_pos(ecx, cam_pos.v.x, cam_pos.v.y, cam_pos.v.z);
 	camera_set_orientation(ecx, &adjusted_cam_orientation);
-	camera_set_parameters(ecx, NEAR_CAMERA_PLANE * SHIP_MESH_SCALE, FAR_CAMERA_PLANE,
+	camera_set_parameters(ecx, near_plane * SHIP_MESH_SCALE, FAR_CAMERA_PLANE,
 				SCREEN_WIDTH, SCREEN_HEIGHT, angle_of_view);
 	set_window_offset(ecx, 0, 0);
 	set_lighting(ecx, SUNX, SUNY, SUNZ);
