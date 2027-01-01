@@ -35,8 +35,9 @@ struct hdr_target {
 	int x, y, width, height;
 };
 
-/* Loads the shaders, which takes some seconds: better done while the game is starting. */
-void hdr_renderer_prepare(void);
+/* Loads the shaders, which takes some seconds: better done while the game is starting.
+ * Returns 0 if ready, or -1 if this machine cannot run the HDR renderer. */
+int hdr_renderer_prepare(void);
 
 /* Draws the scene, having loaded the shaders if nothing has yet.  Returns 0, or -1,
  * having said why once, if this machine cannot do it, with nothing drawn.  The GL state is left

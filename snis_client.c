@@ -12461,7 +12461,16 @@ static void maybe_rebuild_star_field(void)
 /* Which renderer draws ecx: graph_dev, or the HDR one. */
 static void choose_main_view_renderer(void)
 {
-#ifndef USE_GLES
+#ifdef USE_GLES
+	if (use_hdr) {
+		fprintf(stderr, "snis_client: HDR renderer is not supported in OpenGL ES builds\n");
+		use_hdr = 0;
+	}
+#else
+	if (use_hdr && hdr_renderer_prepare() != 0) {
+		fprintf(stderr, "snis_client: HDR renderer unavailable, falling back to classic renderer\n");
+		use_hdr = 0;
+	}
 	hdr_set_exposure(hdr_exposure);
 	entity_context_set_scene_renderer(ecx, use_hdr ? hdr_render_entities : NULL);
 #endif
@@ -28484,8 +28493,10 @@ static int load_static_textures(void)
 	city_material.city.emit_texture_id = load_texture("textures/cities-emittance-map.png", 1);
 
 #ifndef USE_GLES
-	if (use_hdr)
-		hdr_renderer_prepare();
+	if (use_hdr && hdr_renderer_prepare() != 0) {
+		fprintf(stderr, "snis_client: HDR renderer unavailable, falling back to classic renderer\n");
+		use_hdr = 0;
+	}
 #endif
 
 	static_textures_loaded = 1;
@@ -30425,7 +30436,11 @@ static void process_options(int argc, char *argv[])
 #endif
 			break;
 		case OPT_HDR:
+#ifdef USE_GLES
+			fprintf(stderr, "snis_client: --hdr unsupported in GLES; using classic renderer\n");
+#else
 			use_hdr = 1;
+#endif
 			break;
 		case 'q':
 			quickstartmode = 1;

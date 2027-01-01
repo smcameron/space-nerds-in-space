@@ -718,8 +718,11 @@ void render_line(struct entity_context *cx, float x1, float y1, float z1, float 
 
 void render_skybox(struct entity_context *cx)
 {
-	if (cx->scene_renderer)
+	if (cx->scene_renderer) {
+		cx->skybox_deferred = 1;
 		return;		/* it draws the sky with the entities */
+	}
+	cx->skybox_deferred = 0;
 	graph_dev_draw_skybox(&cx->camera.frustum.vp_matrix_no_translate);
 }
 
@@ -1483,9 +1486,16 @@ void render_entities(struct entity_context *cx)
 
 	if (cx->scene_renderer) {
 		prepare_entities_for_scene_renderer(cx);
-		if (cx->scene_renderer(cx) == 0)
+		if (cx->scene_renderer(cx) == 0) {
+			cx->skybox_deferred = 0;
 			return;
+		}
 		cx->scene_renderer = NULL;
+		if (cx->skybox_deferred) {
+			cx->skybox_deferred = 0;
+			graph_dev_draw_skybox(&cx->camera.frustum.vp_matrix_no_translate);
+		}
+		render_shadow_map(cx);
 	}
 
 	/* For better depth buffer precision do the draw in multiple (two) passes based on the

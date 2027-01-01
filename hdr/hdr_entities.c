@@ -271,6 +271,9 @@ int hdr_render_entities(struct entity_context *cx)
 	float nearest_sun = 0.0f, distance;
 	int i, rc, n = cx->nnear_to_far_entity_depth;
 
+	if (hdr_renderer_prepare() != 0)
+		return -1;
+
 	/* A ship's windows and shield are drawables too, and so are its moving parts. */
 	if (3 * n + PARTS_DRAWABLES + EXTRA_DRAWABLES > room) {
 		int want = 3 * n + PARTS_DRAWABLES + EXTRA_DRAWABLES;

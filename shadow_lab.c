@@ -2603,7 +2603,16 @@ static void draw_screen(void)
 	entity_readd_star_field(cx);
 #endif
 
-#ifndef USE_GLES
+#ifdef USE_GLES
+	if (use_hdr) {
+		fprintf(stderr, "shadow_lab: HDR renderer is not supported in OpenGL ES builds\n");
+		use_hdr = 0;
+	}
+#else
+	if (use_hdr && hdr_renderer_prepare() != 0) {
+		fprintf(stderr, "shadow_lab: HDR renderer unavailable, falling back to classic renderer\n");
+		use_hdr = 0;
+	}
 	entity_context_set_scene_renderer(cx, use_hdr ? hdr_render_entities : NULL);
 #endif
 	render_skybox(cx);
@@ -3069,7 +3078,11 @@ static void parse_options(int argc, char *argv[], const char **want_solarsystem)
 			*want_solarsystem = optarg;
 			break;
 		case 'H':
+#ifdef USE_GLES
+			fprintf(stderr, "shadow_lab: -H/--hdr unsupported in GLES; using classic renderer\n");
+#else
 			use_hdr = 1;
+#endif
 			break;
 		case 'p':
 			picture_file = optarg;

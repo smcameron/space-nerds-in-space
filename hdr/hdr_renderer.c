@@ -924,10 +924,15 @@ static int resize(int width, int height)
 {
 	if (width == screen_w && height == screen_h)
 		return 0;
+	make_bloom_chain(width, height);
+	if (make_hdr_target(width, height) != 0) {
+		screen_w = 0;
+		screen_h = 0;
+		return -1;
+	}
 	screen_w = width;
 	screen_h = height;
-	make_bloom_chain(width, height);
-	return make_hdr_target(width, height);
+	return 0;
 }
 
 static GLuint make_cubemap(int size, int levels)
@@ -4928,13 +4933,16 @@ static int get_ready(void)
 	return renderer_state > 0;
 }
 
-void hdr_renderer_prepare(void)
+int hdr_renderer_prepare(void)
 {
 	struct gl_state saved;
 
+	if (renderer_state != 0)
+		return renderer_state > 0 ? 0 : -1;
 	save_state(&saved);
 	get_ready();
 	restore_state(&saved);
+	return renderer_state > 0 ? 0 : -1;
 }
 
 int hdr_renderer_draw(const struct hdr_scene *s, const struct hdr_target *target)
@@ -4942,16 +4950,20 @@ int hdr_renderer_draw(const struct hdr_scene *s, const struct hdr_target *target
 	struct gl_state saved;
 	int rc = -1;
 
-	if (target->width < 1 || target->height < 1)
+	if (renderer_state < 0 || target->width < 1 || target->height < 1)
 		return -1;
 	save_state(&saved);
 	glDisable(GL_FRAMEBUFFER_SRGB);
 	glDisable(GL_MULTISAMPLE);
-	if (get_ready() && resize(target->width, target->height) == 0) {
-		begin_frame(s);
-		draw_scene(s);
-		end_frame(target);
-		rc = 0;
+	if (get_ready()) {
+		if (resize(target->width, target->height) == 0) {
+			begin_frame(s);
+			draw_scene(s);
+			end_frame(target);
+			rc = 0;
+		} else {
+			renderer_state = -1;
+		}
 	}
 	restore_state(&saved);
 	return rc;
