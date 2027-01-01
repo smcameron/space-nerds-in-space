@@ -97,15 +97,16 @@ vec4 bubble_wave(vec3 way)
 
 uniform mat4 u_MVP;
 uniform mat4 u_Model;
-uniform vec4 u_Idle[MAX_PANELS / 4];	/* each panel's strength, 0 to 1, four to a vector */
-uniform vec4 u_Panel[MAX_PANELS / 4];	/* and how much it is lit by hits, 1 the one just hit */
+layout(std140) uniform ShieldPanels {
+	vec4 u_Idle[MAX_PANELS / 4];	/* each panel's strength, 0 to 1, four to a vector */
+	vec4 u_Panel[MAX_PANELS / 4];	/* and how much it is lit by hits, 1 the one just hit */
+	vec4 u_Move[3 * MAX_MOVED];	/* where each part is: three rows of a matrix */
+};
 
 in vec3 a_Position;
 in vec3 a_Normal;
 in vec3 a_Tangent;	/* the distances to three of the panel's sides, in the mesh's units */
 in float a_Edge;	/* which panel, and 1024 times which kind */
-
-uniform vec4 u_Move[3 * MAX_MOVED];	/* where each part is: three rows of a matrix */
 
 out vec3 v_Edge;
 out vec3 v_ObjectPos;

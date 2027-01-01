@@ -96,6 +96,8 @@ static struct hdr_program jet_program;	/* the races' own exhausts; pbr_jet */
 static struct hdr_program tractor_program;	/* and tractor beams; pbr_tractor */
 static struct mesh *jet_box;	/* for either */
 static struct hdr_program shell_program;	/* a shield's panels; pbr_shield */
+#define SHIELD_UBO_BINDING 0
+static GLuint shield_ubo;
 static struct hdr_program gate_program;		/* the way through a warp gate; pbr_gate */
 static float lod_fade;		/* draw_one()'s u_LodFade; 0 for none */
 /* A mesh whose vertices slide together as it shrinks, instead: pbr_lit built with SLIDE. */
@@ -779,6 +781,22 @@ static void smaa_pass(struct hdr_program *prog, GLuint fbo, int x, int y, const 
 			"#define MAX_HITS " STRING(HDR_SHIELD_MAX_HITS) "\n" \
 			"#define MAX_MOVED " STRING(HDR_SHIELD_MAX_MOVED) "\n"
 
+/* Matches layout(std140) uniform ShieldPanels in pbr_shield.shader:
+ * all three arrays are vec4[], so std140 stride and alignment are 16 bytes with no padding. */
+struct shield_ubo {
+	float idle[HDR_SHIELD_MAX_PANELS];
+	float panel[HDR_SHIELD_MAX_PANELS];
+	float move[HDR_SHIELD_MAX_MOVED][3][4];
+};
+
+static void bind_shield_ubo(const struct hdr_program *p)
+{
+	GLuint block = glGetUniformBlockIndex(p->id, "ShieldPanels");
+
+	if (block != GL_INVALID_INDEX)
+		glUniformBlockBinding(p->id, block, SHIELD_UBO_BINDING);
+}
+
 #define BENT_DEFINES "#define BENT 1\n#define BENT_FRAMES " STRING(HDR_BENT_FRAMES) "\n"
 
 static int load_programs(void)
@@ -845,6 +863,7 @@ static int load_programs(void)
 		return -1;
 	if (hdr_program_load(&shell_program, "pbr_shield", NULL, SHIELD_DEFINES) != 0)
 		return -1;
+	bind_shield_ubo(&shell_program);
 	if (hdr_program_load(&particle_program, "pbr_particle", NULL, "") != 0)
 		return -1;
 	if (hdr_program_load(&sprite_program, "pbr_effect", NULL, "") != 0 ||
@@ -3749,10 +3768,33 @@ static void draw_lines(const struct hdr_drawable *d)
 /* A shield's shell; see pbr_shield.shader. */
 static void draw_shell(const struct hdr_drawable *d)
 {
+	static struct shield_ubo ubo;
 	const struct hdr_shield *s = d->shield;
 	struct hdr_program *p = &shell_program;
 	struct mat44 model;
 	struct mat44d md;
+	int npanels = s->npanels, nmoved = s->nmoved, nhits = s->nhits;
+
+	if (npanels < 0)
+		npanels = 0;
+	if (npanels > HDR_SHIELD_MAX_PANELS)
+		npanels = HDR_SHIELD_MAX_PANELS;
+	if (nmoved < 0)
+		nmoved = 0;
+	if (nmoved > HDR_SHIELD_MAX_MOVED)
+		nmoved = HDR_SHIELD_MAX_MOVED;
+	if (nhits < 0)
+		nhits = 0;
+	if (nhits > HDR_SHIELD_MAX_HITS)
+		nhits = HDR_SHIELD_MAX_HITS;
+	if (npanels > 0) {
+		memcpy(ubo.idle, s->idle, (size_t) npanels * sizeof(ubo.idle[0]));
+		memcpy(ubo.panel, s->panel, (size_t) npanels * sizeof(ubo.panel[0]));
+	}
+	if (nmoved > 0)
+		memcpy(ubo.move, s->move, (size_t) nmoved * sizeof(ubo.move[0]));
+	if (!shield_ubo)
+		glGenBuffers(1, &shield_ubo);
 
 	model_matrix_d(d, &model, &md);
 	effect_matrices(p, &model);
@@ -3773,17 +3815,18 @@ static void draw_shell(const struct hdr_drawable *d)
 	glUniform1f(hdr_uniform(p, "u_HitNits"), s->hit_nits);
 	glUniform1f(hdr_uniform(p, "u_Size"), s->size);
 	glUniform3fv(hdr_uniform(p, "u_Center"), 1, s->center);
-	glUniform4fv(hdr_uniform(p, "u_Idle"), (s->npanels + 3) / 4, s->idle);
-	glUniform4fv(hdr_uniform(p, "u_Panel"), (s->npanels + 3) / 4, s->panel);
-	if (s->nmoved)
-		glUniform4fv(hdr_uniform(p, "u_Move"), 3 * s->nmoved, &s->move[0][0][0]);
-	glUniform1i(hdr_uniform(p, "u_NHits"), s->nhits);
-	if (s->nhits) {
-		glUniform4fv(hdr_uniform(p, "u_Hit"), s->nhits, &s->hit[0][0]);
-		glUniform1fv(hdr_uniform(p, "u_Power"), s->nhits, s->power);
-		glUniform1fv(hdr_uniform(p, "u_Attended"), s->nhits, s->attended);
+	glUniform1i(hdr_uniform(p, "u_NHits"), nhits);
+	if (nhits) {
+		glUniform4fv(hdr_uniform(p, "u_Hit"), nhits, &s->hit[0][0]);
+		glUniform1fv(hdr_uniform(p, "u_Power"), nhits, s->power);
+		glUniform1fv(hdr_uniform(p, "u_Attended"), nhits, s->attended);
 	}
+	glBindBuffer(GL_UNIFORM_BUFFER, shield_ubo);
+	glBufferData(GL_UNIFORM_BUFFER, sizeof(ubo), &ubo, GL_STREAM_DRAW);
+	glBindBufferBase(GL_UNIFORM_BUFFER, SHIELD_UBO_BINDING, shield_ubo);
 	effect_draw(p, mesh_gl(d->m));
+	glBindBufferBase(GL_UNIFORM_BUFFER, SHIELD_UBO_BINDING, 0);
+	glBindBuffer(GL_UNIFORM_BUFFER, 0);
 }
 
 /* What a warp gate holds in its ring; see pbr_gate.shader. */
@@ -4741,7 +4784,8 @@ void hdr_renderer_reload_shaders(void)
 	hdr_program_reload(&clouds_program);
 	hdr_program_reload(&jet_program);
 	hdr_program_reload(&tractor_program);
-	hdr_program_reload(&shell_program);
+	if (hdr_program_reload(&shell_program) == 0)
+		bind_shield_ubo(&shell_program);
 	hdr_program_reload(&gate_program);
 	hdr_program_reload(&particle_program);
 	hdr_program_reload(&sprite_program);
@@ -4863,7 +4907,8 @@ static int get_ready(void)
 	if (renderer_state == 0) {
 		renderer_state = -1;
 		mesh_gl_info_free_hdr = free_mesh;
-		if (!glBindFragDataLocationIndexed || !glQueryCounter)
+		if (!glBindFragDataLocationIndexed || !glQueryCounter ||
+				!glGetUniformBlockIndex || !glUniformBlockBinding || !glBindBufferBase)
 			fprintf(stderr, "hdr: this needs OpenGL 3.3\n");
 		else if (load_programs() == 0)
 			renderer_state = 1;
