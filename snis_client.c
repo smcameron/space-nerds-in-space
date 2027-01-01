@@ -1604,9 +1604,9 @@ static struct thrust_attachment_point *ship_thrust_attachment_point(int shiptype
 	return thrust_ports_as_drawn(ship_mesh_map[shiptype], 0, ship_thrust_attachment_points[shiptype]);
 }
 
-static void add_ship_thrust_entities(struct entity *thrust_entity[], int *nthrust_entities,
-		struct entity_context *cx, struct entity *e, int shiptype, int impulse,
-		const int thrust_material_index);
+static void add_ship_thrust_entities(struct entity *thrust_entity[], int max_thrust_entities,
+		int *nthrust_entities, struct entity_context *cx, struct entity *e, int shiptype,
+		int impulse, const int thrust_material_index);
 
 static int update_econ_ship(uint32_t id, uint32_t timestamp, double x, double y, double z,
 			union quat *orientation, uint32_t victim_id,
@@ -1627,7 +1627,8 @@ static int update_econ_ship(uint32_t id, uint32_t timestamp, double x, double y,
 		if (e && ship_lp_mesh_map[shiptype % nshiptypes])
 			entity_set_low_poly_mesh(e, ship_lp_mesh_map[shiptype % nshiptypes]);
 		if (e)
-			add_ship_thrust_entities(thrust_entity, &nthrust_ports, ecx, e, shiptype, 36,
+			add_ship_thrust_entities(thrust_entity, ARRAYSIZE(thrust_entity),
+						 &nthrust_ports, ecx, e, shiptype, 36,
 						 faction % NTHRUSTMATERIALS);
 		vx = 0.0;
 		vy = 0.0;
@@ -1896,7 +1897,7 @@ static int update_torpedo(uint32_t id, uint32_t timestamp, double x, double y, d
 	return 0;
 }
 
-static void add_thrust_entities(struct entity *thrust_entity[],
+static void add_thrust_entities(struct entity *thrust_entity[], int max_thrust_entities,
 		int *nthrust_ports, struct entity_context *cx, struct entity *e,
 		struct thrust_attachment_point *ap, int impulse, const int thrust_material_index);
 
@@ -1905,7 +1906,7 @@ static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, d
 {
 	int i;
 	struct entity *e;
-	struct entity *thrust_entity[2];
+	struct entity *thrust_entity[2] = { NULL, NULL };
 	int nthrust_ports = 0;
 	unsigned int race = crews_race(crew, shiptype);
 	struct snis_entity *shooter;
@@ -1920,7 +1921,7 @@ static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, d
 			set_render_style(e, missile_render_style);
 			update_entity_material(e, &missile_material);
 			update_entity_variant(e, race);
-			add_thrust_entities(thrust_entity, &nthrust_ports, ecx, e,
+			add_thrust_entities(thrust_entity, ARRAYSIZE(thrust_entity), &nthrust_ports, ecx, e,
 						thrust_ports_as_drawn(missile_mesh, race,
 							missile_thrust_attachment_point),
 						36, 0);
@@ -1965,7 +1966,7 @@ static int update_missile(uint32_t id, uint32_t timestamp, double x, double y, d
 
 		for (j = 0; j < 2; j++) {
 			struct entity *t = go[i].tsd.missile.thrust_entity[j];
-			if (t) {
+			if (t && ap && j / 2 < ap->nports && j / 2 < (int) ARRAYSIZE(ap->port)) {
 				if ((j & 0x01) == 0) { /* Even are thrust entities, odd are thrust flares */
 					union vec3 thrust_scale = { { thrust_size, 1.0, 1.0 } };
 					vec3_mul_self(&thrust_scale, ap->port[j / 2].scale);
@@ -7831,7 +7832,7 @@ static int process_update_ship_packet(uint8_t opcode)
 			if (e && ship_lp_mesh_map[shiptype % nshiptypes])
 				entity_set_low_poly_mesh(e, ship_lp_mesh_map[shiptype % nshiptypes]);
 			if (e && !reverse)
-				add_ship_thrust_entities(NULL, NULL, ecx, e, shiptype, 36, 0);
+				add_ship_thrust_entities(NULL, 0, NULL, ecx, e, shiptype, 36, 0);
 		}
 		i = add_generic_object(id, timestamp, dx, dy, dz, 0.0, 0.0, 0.0, &orientation, type, alive, e);
 		if (i < 0) {
@@ -12052,14 +12053,15 @@ static void draw_targeting_indicator(int x, int y, int color,
 	}
 }
 
-static void add_thrust_entities(struct entity *thrust_entity[],
+static void add_thrust_entities(struct entity *thrust_entity[], int max_thrust_entities,
 		int *nthrust_ports, struct entity_context *cx, struct entity *e,
 		struct thrust_attachment_point *ap, int impulse, const int thrust_material_index)
 {
-	int i, p;
+	int i, p, nports;
 
 	if (!ap) {
-		*nthrust_ports = 0;
+		if (nthrust_ports)
+			*nthrust_ports = 0;
 		return;
 	}
 
@@ -12071,13 +12073,21 @@ static void add_thrust_entities(struct entity *thrust_entity[],
 		return;
 	}
 
+	nports = ap->nports;
+	if (nports < 0)
+		nports = 0;
+	if (nports > (int) ARRAYSIZE(ap->port))
+		nports = ARRAYSIZE(ap->port);
+	if (thrust_entity && nports > max_thrust_entities / 2)
+		nports = max_thrust_entities / 2;
+
 	/* 36 is standard cruise (1.0x), 180 is max power (3.5x) */
 	float thrust_size = clampf(impulse / 36.0f, 0.7f, 3.5f);
 
 	if (nthrust_ports)
 		*nthrust_ports = 0;
 	p = 0;
-	for (i = 0; i < ap->nports * 2; i += 2) {
+	for (i = 0; i < nports * 2; i += 2) {
 		struct entity *t = add_entity(cx, thrust_animation_mesh,
 			ap->port[p].pos.v.x, ap->port[p].pos.v.y, ap->port[p].pos.v.z, WHITE);
 		if (thrust_entity) {
@@ -12110,7 +12120,7 @@ static void add_thrust_entities(struct entity *thrust_entity[],
 }
 
 /* size is 0.0 to 1.0 */
-static void add_ship_thrust_entities(struct entity *thrust_entity[],
+static void add_ship_thrust_entities(struct entity *thrust_entity[], int max_thrust_entities,
 		int *nthrust_ports, struct entity_context *cx, struct entity *e,
 		int shiptype, int impulse, const int thrust_material_index)
 {
@@ -12118,7 +12128,8 @@ static void add_ship_thrust_entities(struct entity *thrust_entity[],
 
 	if (!ap)
 		return;
-	add_thrust_entities(thrust_entity, nthrust_ports, cx, e, ap, impulse, thrust_material_index);
+	add_thrust_entities(thrust_entity, max_thrust_entities, nthrust_ports, cx, e, ap, impulse,
+				thrust_material_index);
 }
 
 static void update_warp_tunnel(struct snis_entity *o, struct entity **warptunnel)
@@ -12596,7 +12607,7 @@ static void show_weapons_camera_view(void)
 	}
 
 	if (o->entity && !o->tsd.ship.reverse)
-		add_ship_thrust_entities(NULL, NULL, ecx, o->entity,
+		add_ship_thrust_entities(NULL, 0, NULL, ecx, o->entity,
 				o->tsd.ship.shiptype, o->tsd.ship.power_data.impulse.i, 0);
 
 	show_lens_flare(o, &cam_pos, &adjusted_cam_orientation); /* this will be using data from last frame */
@@ -12779,7 +12790,7 @@ static struct entity *main_view_add_player_ship_entity(struct snis_entity *o, in
 		set_render_style(turret, render_style);
 	}
 	if (!o->tsd.ship.reverse && !(render_style & RENDER_SHADOWS_ONLY))
-		add_ship_thrust_entities(NULL, NULL, ecx, player_ship, o->tsd.ship.shiptype,
+		add_ship_thrust_entities(NULL, 0, NULL, ecx, player_ship, o->tsd.ship.shiptype,
 				o->tsd.ship.power_data.impulse.i, 0);
 	return player_ship;
 }
