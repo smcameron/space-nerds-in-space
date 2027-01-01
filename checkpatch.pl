@@ -2507,7 +2507,7 @@ sub process {
 			ERROR("errno", "errno values are not negative, this ain't kernel-land.\n" . $herecurr);
 		}
 
-# check for strcpy, strncpy, sprintf
+# check for strcpy, strncpy, sprintf, fscanf
 		if ($line =~ /[ \t]strcpy[(]/g) {
 			ERROR("STRCPY", "Do not use strcpy(), use strlcpy() instead.\n" . $herecurr);
 		}
@@ -2516,6 +2516,9 @@ sub process {
 		}
 		if ($line =~ /[ \t]sprintf[(]/g) {
 			ERROR("SPRINTF", "Use snprintf() instead of sprintf\n" . $herecurr);
+		}
+		if ($line =~ /\bfscanf\s*\(/) {
+			ERROR("FSCANF", "Do not use fscanf(), use fgets() plus sscanf() instead.\n" . $herecurr);
 		}
 
 # check for spaces between functions and their parentheses.
