@@ -422,6 +422,30 @@ static struct gl_mesh *mesh_gl(struct mesh *m)
 	return g;
 }
 
+/* Bitmask of vertex attribute arrays currently enabled on shared_vao. */
+static unsigned long long shared_vao_attribs;
+
+static void reset_shared_attribs(void)
+{
+	unsigned long long mask = shared_vao_attribs;
+	GLuint slot = 0;
+
+	while (mask) {
+		if (mask & 1ULL)
+			glDisableVertexAttribArray(slot);
+		mask >>= 1;
+		slot++;
+	}
+	shared_vao_attribs = 0;
+}
+
+static void enable_shared_attrib(GLint loc)
+{
+	glEnableVertexAttribArray((GLuint) loc);
+	if (loc >= 0 && loc < (GLint) (sizeof(shared_vao_attribs) * CHAR_BIT))
+		shared_vao_attribs |= 1ULL << (unsigned int) loc;
+}
+
 /* Arrays this program does not use are disabled, so that none is left
  * pointing at the last mesh's smaller buffer.  See bind_attributes() there. */
 static void bind_attributes(const struct hdr_program *p, const struct gl_mesh *g)
@@ -431,35 +455,31 @@ static void bind_attributes(const struct hdr_program *p, const struct gl_mesh *g
 	GLint uv = glGetAttribLocation(p->id, "a_TexCoord");
 	GLint tangent = glGetAttribLocation(p->id, "a_Tangent");
 	GLint edge = glGetAttribLocation(p->id, "a_Edge");
-	GLuint slot;
 
-	for (slot = 0; slot < 8; slot++)
-		if ((GLint) slot != pos && (GLint) slot != normal && (GLint) slot != uv &&
-				(GLint) slot != tangent && (GLint) slot != edge)
-			glDisableVertexAttribArray(slot);
+	reset_shared_attribs();
 	glBindBuffer(GL_ARRAY_BUFFER, g->vbo);
 	if (pos >= 0) {
-		glEnableVertexAttribArray((GLuint) pos);
+		enable_shared_attrib(pos);
 		glVertexAttribPointer((GLuint) pos, 3, GL_FLOAT, GL_FALSE, VERTEX_FLOATS * sizeof(float),
 					(void *) 0);
 	}
 	if (normal >= 0) {
-		glEnableVertexAttribArray((GLuint) normal);
+		enable_shared_attrib(normal);
 		glVertexAttribPointer((GLuint) normal, 3, GL_FLOAT, GL_FALSE, VERTEX_FLOATS * sizeof(float),
 					(void *) (3 * sizeof(float)));
 	}
 	if (uv >= 0) {
-		glEnableVertexAttribArray((GLuint) uv);
+		enable_shared_attrib(uv);
 		glVertexAttribPointer((GLuint) uv, 2, GL_FLOAT, GL_FALSE, VERTEX_FLOATS * sizeof(float),
 					(void *) (6 * sizeof(float)));
 	}
 	if (tangent >= 0) {
-		glEnableVertexAttribArray((GLuint) tangent);
+		enable_shared_attrib(tangent);
 		glVertexAttribPointer((GLuint) tangent, 4, GL_FLOAT, GL_FALSE,
 					VERTEX_FLOATS * sizeof(float), (void *) (8 * sizeof(float)));
 	}
 	if (edge >= 0) {
-		glEnableVertexAttribArray((GLuint) edge);
+		enable_shared_attrib(edge);
 		glVertexAttribPointer((GLuint) edge, 1, GL_FLOAT, GL_FALSE,
 					VERTEX_FLOATS * sizeof(float), (void *) (12 * sizeof(float)));
 	}
@@ -486,8 +506,7 @@ static void bind_slide(const struct hdr_program *p, struct mesh_slide_level *l)
 	};
 	unsigned int i;
 
-	for (i = 0; i < ARRAYSIZE(array); i++)
-		glDisableVertexAttribArray(i);
+	reset_shared_attribs();
 	if (!l->buffer[0]) {
 		glGenBuffers(2, l->buffer);
 		glBindBuffer(GL_ARRAY_BUFFER, l->buffer[0]);
@@ -504,7 +523,7 @@ static void bind_slide(const struct hdr_program *p, struct mesh_slide_level *l)
 
 		if (at < 0)
 			continue;
-		glEnableVertexAttribArray((GLuint) at);
+		enable_shared_attrib(at);
 		glVertexAttribPointer((GLuint) at, array[i].count, array[i].type, GL_TRUE,
 				sizeof(struct mesh_slide_vertex), (void *) array[i].offset);
 	}
@@ -532,8 +551,7 @@ static void bind_bent(struct hdr_program *p, const struct hdr_bend *b, struct hd
 	};
 	unsigned int i;
 
-	for (i = 0; i < ARRAYSIZE(array); i++)
-		glDisableVertexAttribArray(i);
+	reset_shared_attribs();
 	if (!l->buffer[0]) {
 		glGenBuffers(2, l->buffer);
 		glBindBuffer(GL_ARRAY_BUFFER, l->buffer[0]);
@@ -550,7 +568,7 @@ static void bind_bent(struct hdr_program *p, const struct hdr_bend *b, struct hd
 
 		if (at < 0)
 			continue;
-		glEnableVertexAttribArray((GLuint) at);
+		enable_shared_attrib(at);
 		glVertexAttribPointer((GLuint) at, array[i].count, array[i].type, GL_TRUE,
 				sizeof(struct hdr_bent_vertex), (void *) array[i].offset);
 	}
@@ -2914,8 +2932,8 @@ static void particle_attribute(struct hdr_program *p, const char *name, int size
 
 	if (loc < 0)
 		return;
-	glEnableVertexAttribArray(loc);
-	glVertexAttribPointer(loc, size, type, normalized, sizeof(struct particle_vertex),
+	enable_shared_attrib(loc);
+	glVertexAttribPointer((GLuint) loc, size, type, normalized, sizeof(struct particle_vertex),
 				(void *) offset);
 }
 
@@ -2947,6 +2965,7 @@ static void draw_particle_quads(const struct gl_mesh *b, struct hdr_program *p,
 	glBindTexture(GL_TEXTURE_2D, texture);
 	glUniform1i(hdr_uniform(p, "u_AlbedoTex"), 0);
 	glBindVertexArray(shared_vao);
+	reset_shared_attribs();
 	glBindBuffer(GL_ARRAY_BUFFER, b->vbo);
 	particle_attribute(p, "a_MultiOne", 4, GL_UNSIGNED_BYTE, GL_TRUE,
 			offsetof(struct particle_vertex, multi_one));
@@ -3714,12 +3733,15 @@ static void draw_lines(const struct hdr_drawable *d)
 	glUniform4f(hdr_uniform(p, "u_Color"), rgb[0] * k * sun_illuminance[0],
 			rgb[1] * k * sun_illuminance[1], rgb[2] * k * sun_illuminance[2], d->alpha);
 	glBindVertexArray(shared_vao);
+	reset_shared_attribs();
 	glBindBuffer(GL_ARRAY_BUFFER, g->vbo);
 	at = glGetAttribLocation(p->id, "a_Position");
-	glEnableVertexAttribArray(at);
-	glVertexAttribPointer(at, 3, GL_FLOAT, GL_FALSE, 0, NULL);
-	glDrawArrays(d->m->geometry_mode == MESH_GEOMETRY_POINTS ? GL_POINTS : GL_LINES, 0,
-			g->nvertices);
+	if (at >= 0) {
+		enable_shared_attrib(at);
+		glVertexAttribPointer((GLuint) at, 3, GL_FLOAT, GL_FALSE, 0, NULL);
+		glDrawArrays(d->m->geometry_mode == MESH_GEOMETRY_POINTS ? GL_POINTS : GL_LINES, 0,
+				g->nvertices);
+	}
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 	glBindVertexArray(0);
 }
