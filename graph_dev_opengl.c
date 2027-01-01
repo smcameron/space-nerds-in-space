@@ -3682,13 +3682,14 @@ static void ensure_shadow_map_layers(int n)
 
 static void setup_shadow_map_fbo(void)
 {
-	/* One depth texture array, one layer per cascade (grown to the cascade count later). */
+	/* One depth texture array, one layer per cascade.  It is a single texel until
+	 * ensure_shadow_map_layers() first sizes it, as it is 64MB a layer, and the HDR
+	 * renderer, which has a shadow map of its own, never draws into it. */
 	glGenTextures(1, &shadow_map_texture);
 	glBindTexture(GL_TEXTURE_2D_ARRAY, shadow_map_texture);
 	glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT24,
-		SHADOW_MAP_TEXTURE_SIZE, SHADOW_MAP_TEXTURE_SIZE, MAX_SHADOW_CASCADES, 0,
-		GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
-	shadow_map_layers = MAX_SHADOW_CASCADES;
+		1, 1, 1, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
+	shadow_map_layers = 0;
 	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
