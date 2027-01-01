@@ -3036,7 +3036,11 @@ static void usage(void)
 {
 	fprintf(stderr,
 		"usage: shadow_lab [--asset-dir DIR] [--solarsystem-dir DIR] [--solarsystem NAME]\n"
+#ifdef USE_GLES
+		"                  [--picture FILE]\n"
+#else
 		"                  [--hdr] [--picture FILE]\n"
+#endif
 		"  --asset-dir DIR        where the artwork lives.  Defaults to the same place the\n"
 		"                         game looks (SNIS_ASSET_DIR, then XDG_DATA_HOME, then\n"
 		"                         ~/.local/share/space-nerds-in-space/share/snis).\n"
@@ -3045,7 +3049,11 @@ static void usage(void)
 		"                         edited outside the asset tree.  Images still come from\n"
 		"                         the asset dir.\n"
 		"  --solarsystem NAME     which solar system to open on.  Default: the first found.\n"
+#ifdef USE_GLES
+		"  --hdr                  not supported in OpenGL ES builds.\n"
+#else
 		"  --hdr                  draw with the HDR renderer.  F9 changes between them.\n"
+#endif
 		"  --picture FILE         save a picture of the opening view as a PNG, say how\n"
 		"                         long a frame took to draw, and quit.\n");
 	exit(1);
@@ -3079,7 +3087,8 @@ static void parse_options(int argc, char *argv[], const char **want_solarsystem)
 			break;
 		case 'H':
 #ifdef USE_GLES
-			fprintf(stderr, "shadow_lab: -H/--hdr unsupported in GLES; using classic renderer\n");
+			fprintf(stderr, "shadow_lab: -H/--hdr is not supported in OpenGL ES builds\n");
+			exit(1);
 #else
 			use_hdr = 1;
 #endif

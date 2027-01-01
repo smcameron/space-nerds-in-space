@@ -753,7 +753,9 @@ static int planetary_lightning = 1; /* tweakable */
 static struct mesh *planetary_lightning_mesh[NLIGHTNINGS] = { 0 };
 static struct entity *sun_entity = NULL;
 static int use_hdr = 0; /* tweakable: draw the main view with the HDR renderer */
+#ifndef USE_GLES
 static float hdr_exposure = 0.75; /* tweakable: stops brighter than it would be */
+#endif
 static int lens_flare_enabled = 1; /* tweakable */
 static float lens_flare_intensity = 0.15; /* tweakable */
 static float low_poly_threshold = 200.0; /* tweakable */
@@ -23312,10 +23314,12 @@ static struct tweakable_var_descriptor client_tweak[] = {
 		&planets_shade_other_objects, 'i', 0.0, 0.0, 0.0, 0, 1, 1, 0 },
 	{ "STAR_RADIUS", "WORLD UNIT RADIUS OF THE SUN FOR PLANET SHADOW CALCULATIONS",
 		&star_radius, 'f', 1.0, 100000.0, 2812.5, 0, 0, 0, 0 },
+#ifndef USE_GLES
 	{ "HDR", "0 OR 1 TO DRAW THE MAIN VIEW AS USUAL OR WITH THE HDR RENDERER",
 		&use_hdr, 'i', 0.0, 0.0, 0.0, 0, 1, 0, 0 },
 	{ "HDR_EXPOSURE", "STOPS BRIGHTER OR DARKER THAN IT WOULD BE TO DRAW WITH THE HDR RENDERER",
 		&hdr_exposure, 'f', -4.0, 4.0, 0.75, 0, 0, 0, 0 },
+#endif
 	{ "SUN_STYLE", "0 OR 1 TO DRAW THE STAR AS A TEXTURE OR WITH THE SUN SHADER",
 		&sun_style, 'i', 0.0, 0.0, 0.0, 0, 1, 1, 0 },
 	{ "STAR_TEMPERATURE", "1900 TO 40000 KELVIN - BLACKBODY COLOUR OF THE STAR AND ITS LIGHT",
@@ -29013,9 +29017,14 @@ static void usage(void)
 			"                   [ --solarsystem solarsystem ] --nolobby --serverhost serverhost \\\n"
 			"                   --serverport serverport --starship starshipname --pw password\n");
 	fprintf(stderr, "       snis_client --acknowledgments\n");
+#ifdef USE_GLES
+	fprintf(stderr, "       --hdr (not supported in OpenGL ES builds)\n");
+	fprintf(stderr, "       --hdr-texture-size PIXELS (not supported in OpenGL ES builds)\n");
+#else
 	fprintf(stderr, "       --hdr draws the main view with the HDR renderer.\n");
 	fprintf(stderr, "       --hdr-texture-size PIXELS limits its models' textures, to save memory: 2048 or 1024.\n"
 			"                   Without it they are as made, up to 4096.\n");
+#endif
 	fprintf(stderr, "       Example: ./snis_client --lobbyhost localhost --starship Enterprise --pw tribbles\n");
 	fprintf(stderr, "Note: serverhost and serverport are mutually exclusive with lobbyhost\n");
 	fprintf(stderr, "      if --nolobby is used, then you must use the --starship, --pw,\n");
@@ -30431,13 +30440,17 @@ static void process_options(int argc, char *argv[])
 			exit(0);
 			break;
 		case OPT_HDR_TEXTURE_SIZE: /* the widest of the detailed ships' textures; 2048 needs much less memory */
-#ifndef USE_GLES
+#ifdef USE_GLES
+			fprintf(stderr, "snis_client: --hdr-texture-size is not supported in OpenGL ES builds\n");
+			exit(1);
+#else
 			hdr_ktx2_set_largest(atoi(optarg));
 #endif
 			break;
 		case OPT_HDR:
 #ifdef USE_GLES
-			fprintf(stderr, "snis_client: --hdr unsupported in GLES; using classic renderer\n");
+			fprintf(stderr, "snis_client: --hdr is not supported in OpenGL ES builds\n");
+			exit(1);
 #else
 			use_hdr = 1;
 #endif
