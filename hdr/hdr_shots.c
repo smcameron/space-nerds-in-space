@@ -216,7 +216,7 @@ int hdr_shots_take(const struct entity *e, int number, const struct camera_info 
 {
 	const struct material *m = e->material_ptr;
 	union vec3 pos, x = { { 1.0f, 0.0f, 0.0f } };
-	struct shot *s = &shot[nshots];
+	struct shot *s;
 
 	if (m && m == torpedo_material) {
 		track_torpedo(e, number);
@@ -226,6 +226,7 @@ int hdr_shots_take(const struct entity *e, int number, const struct camera_info 
 		return 0;
 	if (nshots >= MAX_SHOTS)
 		return 1;
+	s = &shot[nshots];
 	s->kind = m == bolt_material ? BOLT : m == beam_material ? BEAM : TRACTOR;
 	s->number = number;
 	s->look = look_of(e->variant);
@@ -251,12 +252,13 @@ int hdr_shots_take(const struct entity *e, int number, const struct camera_info 
 static void add_strip(struct hdr_scene *scene, int arc, const struct beam_ribbon_view *view,
 			float smooth, const float color[3], const struct hdr_streak *profile)
 {
-	struct strip *s = &strip[nstrips];
+	struct strip *s;
 	struct hdr_drawable *d;
 	int c;
 
-	if (nstrips >= HDR_SHOTS_MAX_DRAWABLES - 1)	/* but for the sparks */
+	if (nstrips + ntractors >= HDR_SHOTS_MAX_DRAWABLES - 1)	/* but for the sparks */
 		return;
+	s = &strip[nstrips];
 	if (!s->m) {
 		s->m = beam_ribbon_alloc();
 		if (!s->m)
@@ -459,7 +461,7 @@ static void add_torpedoes(struct hdr_scene *scene, const struct beam_ribbon_view
 	for (i = 0; i < MAX_FLIGHTS; i++)
 		if (flight[i].seen > 0.0)
 			add_torpedo(scene, &flight[i], view, nthings);
-	if (sparks->n == 0)
+	if (sparks->n == 0 || scene->ndrawables - nthings >= HDR_SHOTS_MAX_DRAWABLES)
 		return;
 	particle_batch_build(sparks, &scene->camera_pos, &scene->camera_forward, &scene->camera_up);
 	((struct mesh_gl_info *) sparks->m->graph_ptr)->generation++;
@@ -532,14 +534,15 @@ static float end_beam(struct hdr_scene *scene, const struct shot *s)
 static void add_tractor(struct hdr_scene *scene, const struct shot *s, int nthings)
 {
 	const union vec3 x = { { 1.0f, 0.0f, 0.0f } };
-	struct hdr_tractor *b = &race_tractor[ntractors];
+	struct hdr_tractor *b;
 	struct hdr_drawable *d;
 	union vec3 end, off;
 	float held = 0.0f, along;
 	int i, c;
 
-	if (scene->ndrawables - nthings >= HDR_SHOTS_MAX_DRAWABLES - 1)
+	if (ntractors >= MAX_SHOTS || nstrips + ntractors >= HDR_SHOTS_MAX_DRAWABLES - 1)
 		return;
+	b = &race_tractor[ntractors];
 	vec3_mul(&end, &s->dir, s->length);
 	vec3_add_self(&end, &s->from);
 	for (i = 0; i < nthings; i++) {
